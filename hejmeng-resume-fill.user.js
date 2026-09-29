@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.4.0
+// @version      0.4.1
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单，下拉（学历/语言/主要工作）自动匹配，工作经历按时间段逐条填入（兼容 Tampermonkey/Violentmonkey，SPA 路由监听）
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -222,8 +222,8 @@
     }
     const ta = row.querySelector('textarea');
     if (!ta) return false;
-    // 内容里仍保留原始时间段表述，避免日期控件取值失败导致信息丢失
-    const content = `${exp.period} ${exp.body}`;
+    // 起止时间都写进了日期选择器，内容框就不再重复时间段；否则保留原始时间段表述
+    const content = (exp.startYear && exp.endYear) ? exp.body : `${exp.period} ${exp.body}`;
     setNativeValue(ta, content);
     ta.style.outline = '2px solid #67c23a';
     setTimeout(() => {
@@ -478,7 +478,7 @@
     const panel = document.createElement('div');
     panel.id = 'hmrf-panel';
     panel.innerHTML = `
-      <div id="hmrf-head"><span>📋 简历自动填写 v0.4</span><span id="hmrf-close" style="cursor:pointer" title="收回圆标">✕</span></div>
+      <div id="hmrf-head"><span>📋 简历自动填写 v0.4.1</span><span id="hmrf-close" style="cursor:pointer" title="收回圆标">✕</span></div>
       <div id="hmrf-body">
         <textarea id="hmrf-ta" placeholder="把阿姨的简历文本粘贴到这里，然后点「解析并填入」"></textarea>
         <div class="hmrf-row">
