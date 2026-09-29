@@ -70,7 +70,9 @@
     address: ['现居住地址', '现住地址', '现居地址', '现住址', '现在住址', '现在住地址', '现住地', '现住'],
     salary: ['薪资要求', '期望薪资', '期待薪资', '预期工资', '期望工资'],
     region: ['接单区域', '接单城市'],
-    drive: ['会不会开车/电动车', '会不会开车'],
+    drive: ['会不会开车/电动车', '会不会开车', '会开车', '开车'],
+    pet: ['是否接受宠物', '接受宠物', '宠物'],
+    expat: ['是否接受外派', '接受外派', '外派'],
   };
 
   function cleanName(v) {
@@ -129,12 +131,14 @@
   const monthNum = (s) => (/^\d+$/.test(s) ? +s : CN_MONTH[s] || 0);
   const SPECIAL_MONTH = { 年底: '12', 年末: '12', 年尾: '12', 元旦: '01', 年头: '01' };
 
-  // 时间段：YYYY[.年/]M月 [-_~至到一] YYYY[.年/]M月|至今|年底/元旦…（年份强制 19/20xx，防手机号/身份证误匹配）
-  const EXP_RE = /^\s*(?:[（(]?\d+[)）]|[\d]+[.、])?\s*((?:19|20)\d{2})\s*[.年/]?\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})?\s*月?\s*份?\s*[-_~至到一]+\s*(?:(\d{4})\s*[.年/]?\s*(?:(\d{1,2})\s*月\s*份?|(年底|年末|年尾|元旦|年头))?|(至今|现在|到现在|迄今))\s*(.*)$/;
+  // 时间段：YYYY[.年/…]M月 [-_~至到一] YYYY[.年/…]M月|年底/元旦|至今（年份强制 19/20xx，防手机号/身份证误匹配）
+  // 组：1 开始年 2 开始月 3 结束年 4 结束特殊月(年底/元旦…) 5 结束月 6 至今 7 正文
+  // 年后缀的负向断言：别把「2020年底」的「年」吃掉，否则「底」落进正文、结束月丢失
+  const EXP_RE = /^\s*(?:[（(]?\d+[)）]|[\d]+[.、])?\s*((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})?\s*月?\s*份?\s*[-_~至到一]+\s*(?:(\d{4})(?:[.年/](?![底末尾旦头]))*\s*(?:(年底|年末|年尾|元旦|年头)|(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?)?|(至今|现在|到现在|迄今))\s*(.*)$/;
   // 单时间点：2023年在东莞… / 本人自2018开始… / 2019整一年，在外贸公司…（终点可能在行内：带到/做到 YYYY年M月）
-  const EXP_SINGLE_RE = /^\s*(?:[（(]?[①②③④⑤⑥⑦⑧⑨⑩\d]+[)）]|[\d]+[.、])?\s*[一-龥]{0,4}?((?:19|20)\d{2})\s*[.年/]?\s*(?:(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?|(年底|年末|元旦|年头))?\s*(?:起|至今|以来|整一年|整年|全年)?\s*(?:在|从事)?(.*)$/;
-  // 行内终点：…带到2023年3月 / …做到2014年5月 / …到2024年9月份下户
-  const INLINE_END_RE = /[，,。；;、\s]*(?:带到|做到|直到|至|到)\s*((?:19|20)\d{2})\s*[.年/]?\s*(\d{1,2})?\s*月?\s*份?/;
+  const EXP_SINGLE_RE = /^\s*(?:[（(]?[①②③④⑤⑥⑦⑧⑨⑩\d]+[)）]|[\d]+[.、])?\s*[一-龥]{0,4}?((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(?:(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?|(年底|年末|元旦|年头))?\s*(?:起|至今|以来|整一年|整年|全年)?\s*(?:在|从事)?(.*)$/;
+  // 行内终点：…带到2023年3月 / …做到2014年5月 / …到2024年9月份下户 / …做到2020年元旦
+  const INLINE_END_RE = /[，,。；;、\s]*(?:带到|做到|直到|至|到)\s*((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(?:(年底|年末|年尾|元旦|年头)|(\d{1,2})\s*月?\s*份?)?/;
 
   function parseHeight(v) {
     const m = v.match(/(\d+(?:\.\d+)?)/);
@@ -179,6 +183,8 @@
       salary: grab(lines, FIELD_ALIASES.salary),
       region: grab(lines, FIELD_ALIASES.region),
       drive: grab(lines, FIELD_ALIASES.drive),
+      pet: grab(lines, FIELD_ALIASES.pet),
+      expat: grab(lines, FIELD_ALIASES.expat),
       experiences: [],
     };
     // 年龄清洗：「52岁135…黄小妍带小月龄」→「52岁」；日期型出生值（1968.10.26）保留原样
@@ -285,11 +291,11 @@
         }
         matched = true;
         startYear = ms[1];
-        startMonth = ms[2] ? String(monthNum(ms[2])).padStart(2, '0') : '';
-        endMonth = ms[3] ? SPECIAL_MONTH[ms[3]] : '';
-        body = (ms[4] || '').replace(INLINE_END_RE, (all, y, mo) => {
+        // 「2018年底」是开始时间里的特殊月，别错记到结束时间上
+        startMonth = ms[2] ? String(monthNum(ms[2])).padStart(2, '0') : (SPECIAL_MONTH[ms[3]] || '');
+        body = (ms[4] || '').replace(INLINE_END_RE, (all, y, sp, mo) => {
           endYear = y;
-          if (mo && +mo <= 12) endMonth = String(+mo).padStart(2, '0');
+          endMonth = sp ? SPECIAL_MONTH[sp] : (mo && +mo <= 12 ? String(+mo).padStart(2, '0') : '');
           return ' ';
         });
       }
@@ -307,7 +313,7 @@
   function matchLanguages(langStr) {
     if (!langStr) return [];
     const OPTIONS = ['普通话', '粤语', '客家话', '潮汕话', '英语'];
-    const ALIAS = { '白话': '粤语', '广东话': '粤语', '潮州话': '潮汕话', '潮汕': '潮汕话' };
+    const ALIAS = { '白话': '粤语', '广东话': '粤语', '广州话': '粤语', '潮州话': '潮汕话', '潮汕': '潮汕话', '客家': '客家话', '国语': '普通话' };
     let s = langStr;
     const found = [];
     for (const [alias, target] of Object.entries(ALIAS)) {
@@ -548,6 +554,8 @@
     if (parsed.salary) extras.push('期望薪资：' + parsed.salary);
     if (parsed.region) extras.push('接单区域：' + parsed.region);
     if (parsed.drive) extras.push('开车/电动车：' + parsed.drive);
+    if (parsed.pet) extras.push('接受宠物：' + parsed.pet);
+    if (parsed.expat) extras.push('接受外派：' + parsed.expat);
     if (extras.length) log('ℹ️ 附加信息（仅展示，未填入）：' + extras.join('；'));
 
     if (parsed.experiences.length) {
