@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.5.0
-// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
+// @version      0.5.1
+// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
 // @grant        none
@@ -55,14 +55,14 @@
     education: ['学历', '文化', '学历水平'],
     nation: ['民族'],
     family: ['家庭情况', '家庭成员'],
-    language: ['语言', '语言能力'],
+    language: ['语言种类', '语言能力', '语言', '语种'],
     taste: ['做菜口味', '口味', '做饭口味', '饭菜口味', '菜系口味'],
     expYears: ['工作经验', '工作经历年限', '从业年限', '工龄', '从业时间'],
     eduSkill: ['早教技能'],
     custEval: ['客户评价', '职业评价'],
     selfEval: ['自我评价', '自我介绍', '个人简介', '自我简介', '性格特点', '本人性格'],
-    cert: ['技能证书', '证书', '持有证书', '持有证件', '技能证件', '资格证书'],
-    other: ['其它', '其他', '特长专长', '技能特长'],
+    cert: ['技能证书', '证书种类', '证书名称', '专业证书', '相关证书', '获得证书', '已有证书', '持有证书', '持有证件', '所持证件', '技能证件', '资格证书', '证书', '证件'],
+    other: ['专业特长', '其它', '其他', '特长专长', '技能特长'],
     workExpIntro: ['工作经历', '工作经验'],
     phone: ['联系电话', '电话号码', '手机号码', '手机号', '电话', '手机'],
     jobType: ['接单类型', '工作类型', '服务类型', '求职意向', '想找工作类型', '想找工作', '找工作类型', '工作意向', '类型'],
@@ -127,6 +127,29 @@
     return explicit.length ? explicit : implied;
   }
 
+  // 证书字段取值 → 站点选项候选：原始写法 + 去掉「高级/国家」前缀、「证书/证」后缀、「师/员」后缀的短写法。
+  // 简历写「高级早教师证」，站点选项可能叫「早教证」，所以要给出多个候选让勾选环节逐个试。
+  function certTokens(v) {
+    if (!v) return [];
+    const out = [];
+    const push = (s) => {
+      const t = (s || '').trim();
+      if (t.length < 2 || t.length > 12 || /^号[码:]/.test(t) || /^\d+$/.test(t)) return;
+      if (!out.includes(t)) out.push(t);
+    };
+    for (let raw of v.split(/[,，、;；/]/)) {
+      raw = raw.replace(/[（(].*$/, '').trim();
+      if (!raw || raw.length > 14) continue;
+      push(raw);
+      let t = raw.replace(/^(国家|高级|中级|初级|职业|专业|正规|官方)/, '');
+      push(t);
+      t = t.replace(/(证书|资格证|证|书)$/, '');
+      push(t);
+      push(t.replace(/(师|员|士|工)$/, ''));
+    }
+    return out;
+  }
+
   const CN_MONTH = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
   const monthNum = (s) => (/^\d+$/.test(s) ? +s : CN_MONTH[s] || 0);
   const SPECIAL_MONTH = { 年底: '12', 年末: '12', 年尾: '12', 元旦: '01', 年头: '01' };
@@ -134,7 +157,8 @@
   // 时间段：YYYY[.年/…]M月 [-_~至到一] YYYY[.年/…]M月|年底/元旦|至今（年份强制 19/20xx，防手机号/身份证误匹配）
   // 组：1 开始年 2 开始月 3 结束年 4 结束特殊月(年底/元旦…) 5 结束月 6 至今 7 正文
   // 年后缀的负向断言：别把「2020年底」的「年」吃掉，否则「底」落进正文、结束月丢失
-  const EXP_RE = /^\s*(?:[（(]?\d+[)）]|[\d]+[.、])?\s*((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})?\s*月?\s*份?\s*[-_~至到一]+\s*(?:(\d{4})(?:[.年/](?![底末尾旦头]))*\s*(?:(年底|年末|年尾|元旦|年头)|(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?)?|(至今|现在|到现在|迄今))\s*(.*)$/;
+  // 结束月允许「2026.7」这种点号分隔写法（不用带「月」），但纯数字必须带「月」锚点，防「8000-9000」误匹配
+  const EXP_RE = /^\s*(?:[（(]?\d+[)）]|[\d]+[.、])?\s*((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})?\s*月?\s*份?\s*[-_~至到一]+\s*(?:((?:19|20)\d{2})\s*(?:(?:[.年/](?![底末尾旦头]))\s*)?(?:(年底|年末|年尾|元旦|年头)|(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月?\s*份?)?|(至今|现在|到现在|迄今))\s*(.*)$/;
   // 单时间点：2023年在东莞… / 本人自2018开始… / 2019整一年，在外贸公司…（终点可能在行内：带到/做到 YYYY年M月）
   const EXP_SINGLE_RE = /^\s*(?:[（(]?[①②③④⑤⑥⑦⑧⑨⑩\d]+[)）]|[\d]+[.、])?\s*[一-龥]{0,4}?((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(?:(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?|(年底|年末|元旦|年头))?\s*(?:起|至今|以来|整一年|整年|全年)?\s*(?:在|从事)?(.*)$/;
   // 行内终点：…带到2023年3月 / …做到2014年5月 / …到2024年9月份下户 / …做到2020年元旦
@@ -191,6 +215,9 @@
     const ageRaw = grab(lines, FIELD_ALIASES.age);
     const am = ageRaw.match(/^\d{1,3}\s*岁/);
     r.age = am ? am[0].replace(/\s/g, '') : ageRaw;
+    // 「证件号码：4528…」是身份证不是证书，别当证书去勾选
+    if (/^号[码]?\s*[:：]?\s*\d{6,}/.test(r.cert) || /^\d{6,}$/.test(r.cert)) r.cert = '';
+    r.certs = certTokens(r.cert);
 
     // 电话：先找带标签的（排除身份证/证件号行），再找无标签的独立行/同行
     const phoneLines = lines.filter((l) => !/身份证|证件号|银行卡/.test(l));
@@ -260,10 +287,28 @@
 
     const FIELD_KEYS = [...new Set(Object.values(FIELD_ALIASES).flat())];
     const isFieldLine = (line) => FIELD_KEYS.some((k) => new RegExp('^' + k + '\\s*[:：]').test(line));
+    const looksLikeExperience = (l) => EXP_RE.test(l) || EXP_SINGLE_RE.test(l);
+    // 装饰性分隔线（———、====、*** 等）：后面的无标签段落是自我介绍，不再并进上一条经历
+    const SEP_RE = /^[-—=*_~﹌·•\s]{3,}$/;
 
+    // 「【自我介绍】」标签独占一行时，把后面的段落收进自我评价（遇到字段行/分隔线/经历行就停）
+    const selfLabelIdx = lines.findIndex((l) => /^(自我介绍|自我评价|个人简介|自我简介)\s*[:：]?$/.test(nf(l)));
+    if (selfLabelIdx >= 0) {
+      const buf = [];
+      for (let i = selfLabelIdx + 1; i < lines.length; i++) {
+        const l = lines[i];
+        if (isFieldLine(l) || SEP_RE.test(l) || looksLikeExperience(l)) break;
+        buf.push(l);
+      }
+      if (buf.length) r.selfEval = [r.selfEval, buf.join('\n')].filter(Boolean).join('\n');
+    }
+
+    const tailLines = []; // 最后一条分隔线之后、又不属于任何经历的文字（❤️ 结尾寄语等）
+    let afterSep = false;
     for (const rawLine of lines) {
       // 出生年份等非经历行不参与经历匹配
       if (/出生|毕业|身份证/.test(rawLine)) continue;
+      if (SEP_RE.test(rawLine)) { afterSep = true; continue; }
       // 剥离行首「工作经历：」类标签（时间段与标签同在一行时，如「工作经历：2018年至2019年…」）
       const line = rawLine.replace(/^(工作经历|工作经验|家政经历)\s*[:：]?[^0-9]{0,15}/, '');
       let startYear = '', startMonth = '', endYear = '', endMonth = '', body = '';
@@ -284,9 +329,12 @@
       if (!matched) {
         const ms = line.match(EXP_SINGLE_RE);
         if (!ms || (ms[2] && monthNum(ms[2]) > 12)) {
-          // 延续行（如 ①科学领域，②健康领域…）：并入上一条经历
-          const last = r.experiences[r.experiences.length - 1];
-          if (last && !isFieldLine(line) && !isFieldLine(rawLine) && !/^\d{4}/.test(line)) last.body += ' ' + line;
+          // 分隔线之后的零散文字归自我评价；其余按延续行并进上一条经历
+          if (afterSep) tailLines.push(rawLine);
+          else {
+            const last = r.experiences[r.experiences.length - 1];
+            if (last && !isFieldLine(line) && !isFieldLine(rawLine) && !/^\d{4}/.test(line)) last.body += ' ' + line;
+          }
           continue;
         }
         matched = true;
@@ -299,6 +347,7 @@
           return ' ';
         });
       }
+      afterSep = false; // 分隔线后只要还有经历行，后面的文字仍算这条经历的延续
       body = body.replace(/^[年，,、.\s]+/, '').trim();
       if (!body || /^[元块万千]/.test(body)) continue;
       const startTxt = startMonth ? `${startYear}-${startMonth}` : `${startYear}`;
@@ -306,6 +355,13 @@
       const period = endTxt ? `${startTxt}~${endTxt}` : startTxt;
       r.experiences.push({ startYear, startMonth, endYear, endMonth, period, body });
     }
+
+    // 结尾寄语：手机号、电子简历链接这类噪音不进自我介绍
+    const tail = tailLines
+      .filter((l) => !/^1[3-9]\d{9}$/.test(l.trim()) && !/https?:\/\/|hmInfoH5|点击查看/.test(l))
+      .join('\n')
+      .trim();
+    if (tail) r.selfEval = [r.selfEval, tail].filter(Boolean).join('\n');
     return r;
   }
 
@@ -487,6 +543,38 @@
     return hit > 0;
   }
 
+  // 证书类字段可能是多选框（el-checkbox）而不是下拉：按选项文字勾选
+  async function pickCheckbox(labelText, values, log) {
+    if (!values || !values.length) return false;
+    const item = findFormItem(labelText);
+    if (!item) return false;
+    const norm = (s) => (s || '').replace(/\s/g, '');
+    const boxes = [...item.querySelectorAll('.el-checkbox')].filter((b) => !b.classList.contains('is-disabled'));
+    if (!boxes.length) return false;
+    let hit = 0;
+    for (const v of values) {
+      const want = norm(v);
+      const box = boxes.find((b) => norm(b.textContent) === want)
+        || boxes.find((b) => norm(b.textContent).includes(want) || want.includes(norm(b.textContent)));
+      if (!box || box.classList.contains('is-checked')) continue;
+      const target = box.querySelector('input') || box.querySelector('.el-checkbox__inner') || box;
+      for (const type of ['mousedown', 'mouseup', 'click']) {
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+      }
+      hit++;
+      await sleep(150);
+    }
+    if (!hit && log) {
+      const opts = boxes.map((b) => b.textContent.replace(/\s/g, '')).filter(Boolean).slice(0, 40);
+      try {
+        window.__hmrf = window.__hmrf || {};
+        window.__hmrf.selectOptions = (window.__hmrf.selectOptions || []).concat([{ label: labelText, wanted: values, options: opts }]);
+      } catch (e) {}
+      log(`⚠️ ${labelText} 未匹配：想要 ${values.join('/')}，可选 ${opts.slice(0, 12).join('、')}${opts.length > 12 ? '…' : ''}（已记录 __hmrf.selectOptions）`);
+    }
+    return hit > 0;
+  }
+
   // 从经历内容推断「主要工作」
   function inferJobType(r) {
     const latest = r.experiences.length ? r.experiences[r.experiences.length - 1].body : '';
@@ -530,6 +618,21 @@
     // 单选下拉会被后点项覆盖，倒序让首选最后点（多选则全选，顺序无关）
     const jobVals = parsed.jobType && parsed.jobType.length ? parsed.jobType : (job ? [job] : []);
     await ok2('主要工作', [...jobVals].reverse());
+
+    // 证书：站点要么是下拉多选、要么是勾选框，简历写法和选项名经常对不上，逐个候选试
+    const certs = parsed.certs && parsed.certs.length ? parsed.certs : [];
+    if (certs.length) {
+      let done = false;
+      for (const lab of ['证书', '技能证书', '持有证书', '证件']) {
+        if (await pickSelect(lab, certs, log)) { done = true; log(`✅ ${lab}（勾选 ${certs.join('/')}）`); break; }
+      }
+      if (!done) {
+        for (const lab of ['证书', '技能证书', '持有证书', '证件']) {
+          if (await pickCheckbox(lab, certs, log)) { done = true; log(`✅ ${lab}（勾选 ${certs.join('/')}）`); break; }
+        }
+      }
+      if (!done) log(`⏭️ 证书：未找到可勾选的证书字段，解析到 ${certs.join('、')}，请人工勾选`);
+    }
 
     const intro = buildSelfIntro(parsed);
     if (intro) {

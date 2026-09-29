@@ -95,6 +95,46 @@ eq('P1 开车', p1.drive, '会电动车');
 eq('P1 宠物', p1.pet, '接受');
 eq('P1 外派', p1.expat, '不接受');
 
+// ---------- 证书候选 ----------
+eq('证书候选：短写法含 早教', P.certTokens('高级早教师证').includes('早教'), true);
+eq('证书候选：保育员证书→保育员', P.certTokens('保育员证书').includes('保育员'), true);
+eq('证书候选：多个证书拆分', P.certTokens('育婴师证、驾驶证').slice(0, 2), ['育婴师证', '育婴师']);
+eq('证书候选：证件号码不算证书', P.certTokens('号码：110101199001010000'), []);
+eq('身份证不当证书', P.parseResume('证件号码：110101199001010000').cert, '');
+
+// ---------- 用户报的排版（换成合成姓名）：语言种类、专业特长、自我介绍分行、❤️ 结尾 ----------
+const REPORTED = `个人简历
+姓名:张三凤
+性别：女
+年龄:26
+籍贯：广东茂名
+民族:汉
+学历：本科
+语言种类：普通话  粤语 英语
+证书：高级早教师证、育婴师证、驾驶证
+专业特长：科学育儿，擅长早教，手工，绘画，幼小衔接等
+【自我介绍】
+      我是广东茂名人，本科学历、学前教育专业，注重早教教育。
+      有幼师从业经验，曾在幼儿园担任主班老师。
+【工作经验】
+2022～2023，爱尔堡幼儿园，大班副班
+2025.7～2026.7，在广州白云区绿地云央照顾3岁的宝宝
+按时接送孩子上下学，保障途中安全与行程顺畅。
+———————
+❤️用心做事、真诚待人，期待遇见正在找好阿姨的你
+🏡主要服务城市广州、湛江、深圳、茂名等全广东
+我十分喜欢孩子，系统学习过高级早教师课程。`;
+const rep = P.parseResume(REPORTED);
+eq('报障：语言种类取值', rep.language, '普通话  粤语 英语');
+eq('报障：语言能力多选', P.matchLanguages(rep.language), ['普通话', '粤语', '英语']);
+eq('报障：专业特长→其它', rep.other, '科学育儿，擅长早教，手工，绘画，幼小衔接等');
+eq('报障：证书候选取到早教', rep.certs.includes('早教'), true);
+eq('报障：自我介绍分行收进自我评价', rep.selfEval.includes('有幼师从业经验，曾在幼儿园担任主班老师。'), true);
+eq('报障：❤️ 结尾段落收进自我评价', rep.selfEval.includes('主要服务城市广州'), true);
+eq('报障：❤️ 结尾不并进经历正文', /❤️|主要服务城市/.test(rep.experiences[rep.experiences.length - 1].body), false);
+eq('报障：经历条数', rep.experiences.length, 2);
+eq('报障：2025.7～2026.7 起止月', [rep.experiences[1].period, rep.experiences[1].endMonth], ['2025-07~2026-07', '07']);
+
 console.log(`✓ 格式用例 ${pass} 通过${fails.length ? `，${fails.length} 失败` : ''}`);
 for (const f of fails) console.log('  ✗ ' + f);
 if (fails.length) process.exitCode = 1;
