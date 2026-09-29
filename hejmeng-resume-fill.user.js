@@ -1,11 +1,10 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.3.0
-// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单（基本信息、自我评价、工作经历，时间段自动写入月份选择器）
+// @version      0.3.1
+// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单（兼容 Tampermonkey/Violentmonkey，SPA 路由监听）
 // @author       kimi
-// @match        https://mate.hejmeng.com/hmoms/hmInfo/add*
-// @match        https://mate.hejmeng.com/hmoms/hmInfo/edit*
+// @match        https://mate.hejmeng.com/*
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
@@ -454,11 +453,40 @@
     makeDraggable(panel, panel.querySelector('#hmrf-head'), 'panel');
   }
 
-  // SPA 页面可能异步渲染，等表单出现
-  const timer = setInterval(() => {
-    if (document.querySelector('.el-form-item')) {
-      clearInterval(timer);
+  /* ==================== 引导（SPA 路由兼容） ==================== */
+
+  // Tampermonkey 只在整页加载时注入，SPA 登录后跳转不会重新注入；
+  // 因此 @match 放宽到整站，在这里自己监听路由变化。
+  const isTargetPage = () => /\/hmInfo\/(add|edit)/.test(location.pathname);
+
+  let uiReady = false;
+  function boot() {
+    if (uiReady) return;
+    if (!isTargetPage()) return;
+    const form = document.querySelector('.el-form-item');
+    if (!form) return;
+    uiReady = true;
+    try {
       initUI();
+    } catch (e) {
+      // 初始化失败也留个可见标记，方便排查
+      const err = document.createElement('div');
+      err.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:100000;width:44px;height:44px;border-radius:50%;background:#f56c6c;color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;cursor:help;';
+      err.title = '简历自动填写初始化失败：' + (e && e.message ? e.message : e);
+      err.textContent = '⚠';
+      document.body.appendChild(err);
+      console.error('[hmrf] init failed:', e);
     }
-  }, 500);
+  }
+
+  boot();
+  // 轮询兜底：覆盖 SPA 路由跳转、动态渲染、iframe 延迟等所有情况
+  setInterval(boot, 500);
+  // 同时监听 popstate / hashchange，路由一变立刻尝试
+  window.addEventListener('popstate', boot);
+  window.addEventListener('hashchange', boot);
+  // patch history.pushState / replaceState（Vue Router 用的就是它）
+  const _push = history.pushState, _replace = history.replaceState;
+  history.pushState = function () { const r = _push.apply(this, arguments); setTimeout(boot, 0); return r; };
+  history.replaceState = function () { const r = _replace.apply(this, arguments); setTimeout(boot, 0); return r; };
 })();
