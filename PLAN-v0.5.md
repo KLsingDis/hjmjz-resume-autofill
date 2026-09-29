@@ -87,6 +87,22 @@
 - 版本 0.4.2 → 0.5.0；README 增加「支持的格式」清单与已知限制。
 - gitee 分 commit：M1 / M2 / 文档。
 
+## 三之二、分发与自动更新（v0.5.2 决策）
+
+用户选择：**仓库保持私有，用 Gitee 私人令牌做篡改猴自动更新**，不公开、暂不改写历史。
+
+事实核查（2026 实测）：
+
+- 私有仓库 raw 文件按官方文档用 `Authorization: Bearer <令牌>` 头认证；`/raw/master/...?access_token=` 会被忽略（403）。
+- 篡改猴更新检查只发普通 GET，带不了自定义头，所以走 **会认查询参数的 API raw 路由**：`https://gitee.com/api/v5/repos/{owner}/{repo}/raw/{file}?access_token=<令牌>`（假令牌返回 401 而不是 403，说明参数被识别）。
+- 脚本里**故意不写 `@updateURL` / `@downloadURL`**：这样篡改猴回退到「安装时的链接」，令牌只存在本机篡改猴，不进仓库与 git 历史。安装链接由 `tools/gitee-update-url.mjs` 用本机 `.gitee-token`（已 gitignore）生成，`--verify` 会打印远端 `@version` 自检。
+- 版本号一致性由门禁守着：`test/run-tests.js` 断言文件头 `@version` == 面板 `VERSION` 常量（v0.5.1 之前面板写死 v0.5.0，已修）。
+
+已知风险与待办：
+
+- 令牌是账号级 API 权限（`projects` 范围覆盖全部仓库），只放本机；若日后要转公开仓库，先吊销令牌。
+- 公开化前的脱敏清单（真实姓名/手机号/身份证/内置示例/预览截图/群名/提交邮箱）见对话记录：已提交历史里仍有这些内容（用户选择暂不重写），转公开前必须 `git filter-branch` 清一遍。
+
 ## 四、里程碑
 
 | 里程碑 | 内容 | 验收 | 状态 |

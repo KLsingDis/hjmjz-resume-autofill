@@ -9,6 +9,10 @@ test/fixtures.json
 test/gold-candidates.txt
 test/label_gold.py
 
+# 一次性的输入文件与本地密钥
+.tmp-*
+.gitee-token
+
 # Python
 __pycache__/
 *.py[cod]

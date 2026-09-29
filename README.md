@@ -44,8 +44,34 @@ Tampermonkey 油猴脚本，适配和家盟家政管理系统「添加/编辑家
 ## 安装
 
 1. 浏览器安装 [Tampermonkey](https://www.tampermonkey.net/) 扩展
-2. 新建脚本，把 [hejmeng-resume-fill.user.js](hejmeng-resume-fill.user.js) 全文粘贴保存
+2. 按下面「自动更新」一节生成安装链接，用浏览器打开该链接安装（推荐，装完就能自动更新）
+   - 不想折腾令牌的话，也可以新建脚本、把 [hejmeng-resume-fill.user.js](hejmeng-resume-fill.user.js) 全文粘贴保存，缺点是每次更新都要重新粘贴
 3. 打开 `https://mate.hejmeng.com/hmoms/hmInfo/add` 即可看到右下角 🐬
+
+## 自动在电脑更新
+
+原理：篡改猴按需检查脚本更新，看到 `@version` 变大就自动替换。检查地址优先用脚本头里的 `@updateURL` / `@downloadURL`，**这两个标签都没有时用「安装时的那个链接」**。所以这里故意不往脚本里写更新地址：令牌只留在你本机的篡改猴里，不进仓库、不进 git 历史。
+
+一次性设置：
+
+1. 生成私人令牌：Gitee 右上角头像 → 设置 → 安全设置 → [私人令牌](https://gitee.com/profile/personal_access_tokens) → 生成新令牌（权限至少要勾 `projects`）
+2. 把令牌单独一行写进工作区的 `.gitee-token` 文件（已在 `.gitignore` 里，不会被提交）
+3. 自检并拿到安装链接：
+
+   ```bash
+   node tools/gitee-update-url.mjs --verify     # 打印远端版本，确认能下载到脚本
+   node tools/gitee-update-url.mjs              # 只打印安装链接
+   ```
+
+4. 把链接粘到浏览器地址栏打开 → 篡改猴弹出安装/更新页 → 安装/更新
+5. 之后我每次改完脚本都会升 `@version`，篡改猴会在下次检查时自动更新。想立刻确认：篡改猴管理面板点该脚本的「检查脚本更新」，或看面板标题上的版本号（`📋 简历自动填写 v0.5.2`）
+
+注意事项：
+
+- **必须用链接安装**（不要手工粘贴），手工粘贴的脚本没有"安装链接"，篡改猴不知道去哪检查更新
+- 检查频率：篡改猴 → 设置 → 通用 → 「检查更新」间隔（默认每天一次，浏览器启动时也会查一次）
+- 令牌等同于你账号的 API 权限（`projects` 范围覆盖你的全部仓库，Gitee 不支持限制到单个仓库），所以只放本机、别截图别外传；怀疑泄露就到上面那个页面吊销并重新生成
+- 仓库保持**私有**。哪天要转公开，先把旧令牌吊销，再用公开 raw 链接（那样就不用令牌了）
 
 ## 使用
 
@@ -102,6 +128,7 @@ node test/show-case.js 2 24         # 查某条金标准的原文/期望/实际�
 node test/show-snapshot.js 111      # 查某条快照的原文与解析结果
 node test/show-examples.js          # 打印 3 份示例简历的解析结果（肉眼核对）
 node test/parse-text.js <文件>      # 解析任意文本文件（排查用户报的解析问题）
+node tools/gitee-update-url.mjs --verify   # 自检私有仓库的安装/更新链接（需要 .gitee-token）
 ```
 
 指标口径与语料审计结论见 [test/BASELINE.md](test/BASELINE.md)；

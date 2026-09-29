@@ -31,6 +31,15 @@ const SAMPLE_END = src.indexOf('};', SAMPLE_START);
 const SAMPLES = eval('(function(){' + src.slice(SAMPLE_START, SAMPLE_END + 2) + '\nreturn SAMPLES;})()');
 const [EXAMPLE_NING, EXAMPLE_CHENG, EXAMPLE_HUANG] = Object.values(SAMPLES);
 
+// ---------- 版本号一致性（面板显示的版本 vs 文件头 @version） ----------
+function assertVersionMatch() {
+  const header = (src.match(/^\/\/\s*@version\s+(\S+)/m) || [])[1];
+  const panel = (src.match(/const VERSION = '([^']+)'/) || [])[1];
+  if (!header || !panel) { console.log('✗ 版本号检查：找不到 @version 或 VERSION 常量'); process.exitCode = 1; return; }
+  if (header !== panel) { console.log(`✗ 版本号不一致：@version ${header} ≠ 面板 VERSION ${panel}`); process.exitCode = 1; return; }
+  console.log(`✓ 版本号一致：${header}`);
+}
+
 // ---------- 快照回归 ----------
 function runSnapshots() {
   let filled = 0, diffs = 0;
@@ -75,5 +84,6 @@ function runGold() {
 }
 
 assertExamples();
+assertVersionMatch();
 runSnapshots();
 runGold();
