@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.4.1
+// @version      0.4.2
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单，下拉（学历/语言/主要工作）自动匹配，工作经历按时间段逐条填入（兼容 Tampermonkey/Violentmonkey，SPA 路由监听）
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -478,7 +478,7 @@
     const panel = document.createElement('div');
     panel.id = 'hmrf-panel';
     panel.innerHTML = `
-      <div id="hmrf-head"><span>📋 简历自动填写 v0.4.1</span><span id="hmrf-close" style="cursor:pointer" title="收回圆标">✕</span></div>
+      <div id="hmrf-head"><span>📋 简历自动填写 v0.4.2</span><span id="hmrf-close" style="cursor:pointer" title="收回圆标">✕</span></div>
       <div id="hmrf-body">
         <textarea id="hmrf-ta" placeholder="把阿姨的简历文本粘贴到这里，然后点「解析并填入」"></textarea>
         <div class="hmrf-row">
@@ -541,17 +541,39 @@
   // 因此 @match 放宽到整站，在这里自己监听路由变化。
   const isTargetPage = () => /\/hmInfo\/(add|edit)/.test(location.pathname);
 
+  // 诊断状态：在控制台执行 __hmrf.status / __hmrf.log 可查看引导进度（排查注入问题用）
+  const dbg = (msg) => { try { window.__hmrf.log = ((window.__hmrf.log || '') + msg + '; '); } catch (e) {} console.info('[hmrf] ' + msg); };
+  try {
+    Object.defineProperty(window, '__hmrf', { configurable: true, value: {} });
+    Object.defineProperty(window.__hmrf, 'status', { get: () => (uiReady ? 'ready ✅' : (isTargetPage() ? 'waiting-form（在目标页等表单渲染 ' + (Date.now() - targetSeenAt) + 'ms）' : 'not-target-page（当前页不是添加/编辑家政员）')) });
+  } catch (e) {}
+  dbg('脚本已注入 ' + location.href);
+
   let uiReady = false;
+  let targetSeenAt = 0;
   function boot() {
     if (uiReady) return;
     if (!isTargetPage()) return;
+    if (!targetSeenAt) {
+      targetSeenAt = Date.now();
+      dbg('已进入目标页面，等待表单渲染…');
+      // 进入目标页 15 秒后表单还没出现 → 很可能渲染环境异常，给出可见提示
+      setTimeout(() => {
+        if (!uiReady) {
+          console.warn('[hmrf] 目标页面 15 秒内未找到 .el-form-item，UI 未启动。执行 __hmrf.status 查看详情。');
+        }
+      }, 15000);
+    }
     const form = document.querySelector('.el-form-item');
     if (!form) return;
     uiReady = true;
+    dbg('表单已找到，初始化 UI（耗时 ' + (Date.now() - targetSeenAt) + 'ms）');
     try {
       initUI();
+      dbg('UI 初始化完成 ✅');
     } catch (e) {
       // 初始化失败也留个可见标记，方便排查
+      (window.__hmrf || {}).log = ((window.__hmrf || {}).log || '') + 'init-failed: ' + (e && e.message ? e.message : e) + '; ';
       const err = document.createElement('div');
       err.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:100000;width:44px;height:44px;border-radius:50%;background:#f56c6c;color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;cursor:help;';
       err.title = '简历自动填写初始化失败：' + (e && e.message ? e.message : e);
