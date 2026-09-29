@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.4.2
-// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单，下拉（学历/语言/主要工作）自动匹配，工作经历按时间段逐条填入（兼容 Tampermonkey/Violentmonkey，SPA 路由监听）
+// @version      0.5.0
+// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
 // @grant        none
@@ -28,9 +28,11 @@
   }
 
   function grab(lines, keys) {
+    // 长键优先：「想找工作类型」必须赢过它的前缀「想找工作」，否则取值会带上「类型（住家、白班…）」这段尾巴
+    const sortedKeys = [...keys].sort((a, b) => b.length - a.length);
     for (const line of lines) {
       const l = nf(line);
-      for (const k of keys) {
+      for (const k of sortedKeys) {
         const m = l.match(new RegExp('^' + k + '\\s*[:]?\\s*(.+)$'));
         if (!m) continue;
         const v = m[1].replace(/[,，.。]$/, '').trim();
@@ -41,12 +43,98 @@
     return '';
   }
 
-  // 工作经历行：2015-2019在... / （1）2019年9月~2020年12月天河区... / 2023年9月份到2026年3月份在...（月份后允许带「份”）
-  const EXP_RE = /^\s*(?:[（(]?\d+[)）]|[\d]+[.、])?\s*(\d{4})\s*年?\s*(\d{1,2})?\s*月?\s*份?\s*[-~至到]+\s*(\d{4})\s*年?\s*(\d{1,2})?\s*月?\s*份?\s*(.*)$/;
-  // 兼容「至今」
-  const EXP_RE_NOW = /^\s*(?:[（(]?\d+[)）]|[\d]+[.、])?\s*(\d{4})\s*年?\s*(\d{1,2})?\s*月?\s*份?\s*[-~至到]+\s*(至今|现在|今)\s*(.*)$/;
-  // 只有单个时间点：2023年在东莞… / 2024年3月在阳江… / 2010年起从事…
-  const EXP_SINGLE_RE = /^\s*(?:[（(]?[①②③④⑤⑥⑦⑧⑨⑩\d]+[)）]|[\d]+[.、])?\s*(\d{4})\s*年?\s*(\d{1,2})?\s*月?\s*份?\s*(?:起|至今|以来)?\s*(?:在|从事)?(.*)$/;
+  // 字段别名表（单一来源）：grab 取值、FIELD_KEYS 防御延续行都从这里生成。
+  // 属相/户籍/籍贯/出生等不做——保存时系统按身份证自动识别，做了反而干扰。
+  const FIELD_ALIASES = {
+    name: ['姓名', '名字'],
+    gender: ['性别'],
+    birth: ['出生日期', '出生年月', '出生'],
+    age: ['年龄'],
+    height: ['身高'],
+    weight: ['体重'],
+    education: ['学历', '文化', '学历水平'],
+    nation: ['民族'],
+    family: ['家庭情况', '家庭成员'],
+    language: ['语言', '语言能力'],
+    taste: ['做菜口味', '口味', '做饭口味', '饭菜口味', '菜系口味'],
+    expYears: ['工作经验', '工作经历年限', '从业年限', '工龄', '从业时间'],
+    eduSkill: ['早教技能'],
+    custEval: ['客户评价', '职业评价'],
+    selfEval: ['自我评价', '自我介绍', '个人简介', '自我简介', '性格特点', '本人性格'],
+    cert: ['技能证书', '证书', '持有证书', '持有证件', '技能证件', '资格证书'],
+    other: ['其它', '其他', '特长专长', '技能特长'],
+    workExpIntro: ['工作经历', '工作经验'],
+    phone: ['联系电话', '电话号码', '手机号码', '手机号', '电话', '手机'],
+    jobType: ['接单类型', '工作类型', '服务类型', '求职意向', '想找工作类型', '想找工作', '找工作类型', '工作意向', '类型'],
+    marriage: ['婚姻状况', '婚姻', '婚史', '婚否'],
+    address: ['现居住地址', '现住地址', '现居地址', '现住址', '现在住址', '现在住地址', '现住地', '现住'],
+    salary: ['薪资要求', '期望薪资', '期待薪资', '预期工资', '期望工资'],
+    region: ['接单区域', '接单城市'],
+    drive: ['会不会开车/电动车', '会不会开车'],
+  };
+
+  function cleanName(v) {
+    return (v || '')
+      .replace(/1[3-9]\d{9}/, '')
+      .replace(/的手机号.*$/, '')
+      .replace(/[（(].*$/, '')
+      .replace(/[，,。.;；:：\s].*$/, '')
+      .replace(/^[一-龥]{1,2}家政员/, '') // 「劳家政员劳小婵的手机号」→「劳小婵」
+      .trim();
+  }
+
+  // 「类型」字段取值里出现这些词，才算“明确说了工种”。求职意向常写成一句职责描述
+  // （「住家做饭做卫生，接送孩子上下学，照顾老人」），没有明确工种词的分句就只是干的活，不能当工种。
+  const JOB_EXPLICIT = /钟点|白班|住家|育婴|育儿|月嫂|母婴|保姆|保洁|养老|护工|陪护|早教|幼教|家政|带孩子|带宝宝|带小孩|带娃/;
+
+  // 单个 token → 工种（可能多个：「白班钟点」同时是白班保姆和钟点保姆）
+  function classifyJob(t) {
+    const hit = (re) => re.test(t);
+    const out = [];
+    if (hit(/钟点/)) out.push('钟点保姆');
+    if (hit(/月嫂|母婴/)) out.push('月嫂');
+    if (hit(/养老|老人|照顾老|护理老/)) out.push('住家养老');
+    if (hit(/保洁/)) out.push('日常保洁');
+    if (hit(/早教|幼教/)) out.push('早教');
+    if (hit(/护工|陪护/)) out.push('护工');
+    if (hit(/育婴|带(孩子|宝宝|小孩|宝|娃)/)) out.push(hit(/白班/) ? '白班育婴' : '住家育婴');
+    else if (hit(/白班/)) out.push('白班保姆');
+    else if (!hit(/钟点|养老|保洁|早教|护工|月嫂/) && hit(/保姆|家政|煮饭|做饭/)) out.push('住家保姆');
+    return out;
+  }
+
+  // 「类型」字段取值 → 站点「主要工作」选项（育儿统一归育婴；超 8 字的描述性 token 跳过）
+  // 分句里有明确工种词就只认这些分句：「住家带宝宝，做饭做卫生」只取住家育婴，
+  // 免得把「做饭做卫生」「照顾老人」这类职责描述也算成一个工种。
+  // 整条都没明确工种词时才退回职责推断（「整理房间，煮饭」→ 住家保姆）。
+  function mapJobTypes(v) {
+    if (!v) return [];
+    // 剥掉括注（「想找工作类型（住家、白班、钟点）：白班钟点」里的括号只是图例）再取冒号后的正文
+    const value = v.replace(/[（(][^）)]*[）)]/g, ' ').replace(/^[\s:：,，、;；]+/, '').trim();
+    if (!value) return [];
+    const explicit = [];
+    const implied = [];
+    const add = (bucket, job) => { if (!bucket.includes(job)) bucket.push(job); };
+    for (let token of value.split(/[,，、;；/]/)) {
+      token = token.trim();
+      if (!token || token.length > 8) continue;
+      const t = token.replace(/育儿/g, '育婴');
+      const bucket = JOB_EXPLICIT.test(t) ? explicit : implied;
+      for (const job of classifyJob(t)) add(bucket, job);
+    }
+    return explicit.length ? explicit : implied;
+  }
+
+  const CN_MONTH = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
+  const monthNum = (s) => (/^\d+$/.test(s) ? +s : CN_MONTH[s] || 0);
+  const SPECIAL_MONTH = { 年底: '12', 年末: '12', 年尾: '12', 元旦: '01', 年头: '01' };
+
+  // 时间段：YYYY[.年/]M月 [-_~至到一] YYYY[.年/]M月|至今|年底/元旦…（年份强制 19/20xx，防手机号/身份证误匹配）
+  const EXP_RE = /^\s*(?:[（(]?\d+[)）]|[\d]+[.、])?\s*((?:19|20)\d{2})\s*[.年/]?\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})?\s*月?\s*份?\s*[-_~至到一]+\s*(?:(\d{4})\s*[.年/]?\s*(?:(\d{1,2})\s*月\s*份?|(年底|年末|年尾|元旦|年头))?|(至今|现在|到现在|迄今))\s*(.*)$/;
+  // 单时间点：2023年在东莞… / 本人自2018开始… / 2019整一年，在外贸公司…（终点可能在行内：带到/做到 YYYY年M月）
+  const EXP_SINGLE_RE = /^\s*(?:[（(]?[①②③④⑤⑥⑦⑧⑨⑩\d]+[)）]|[\d]+[.、])?\s*[一-龥]{0,4}?((?:19|20)\d{2})\s*[.年/]?\s*(?:(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?|(年底|年末|元旦|年头))?\s*(?:起|至今|以来|整一年|整年|全年)?\s*(?:在|从事)?(.*)$/;
+  // 行内终点：…带到2023年3月 / …做到2014年5月 / …到2024年9月份下户
+  const INLINE_END_RE = /[，,。；;、\s]*(?:带到|做到|直到|至|到)\s*((?:19|20)\d{2})\s*[.年/]?\s*(\d{1,2})?\s*月?\s*份?/;
 
   function parseHeight(v) {
     const m = v.match(/(\d+(?:\.\d+)?)/);
@@ -64,61 +152,169 @@
       .filter(Boolean);
 
     const r = {
-      name: grab(lines, ['姓名', '名字']),
-      gender: grab(lines, ['性别']),
-      birth: grab(lines, ['出生日期', '出生年月', '出生']),
-      age: grab(lines, ['年龄']),
-      height: parseHeight(grab(lines, ['身高'])),
-      weight: grab(lines, ['体重']),
+      name: cleanName(grab(lines, FIELD_ALIASES.name)),
+      gender: grab(lines, FIELD_ALIASES.gender),
+      birth: grab(lines, FIELD_ALIASES.birth),
+      age: '',
+      height: parseHeight(grab(lines, FIELD_ALIASES.height)),
+      weight: grab(lines, FIELD_ALIASES.weight),
       nativePlace: grab(lines, ['籍贯']),
-      education: grab(lines, ['学历']),
+      education: grab(lines, FIELD_ALIASES.education),
       zodiac: grab(lines, ['生肖']),
-      nation: grab(lines, ['民族']),
-      family: grab(lines, ['家庭情况']),
-      language: grab(lines, ['语言', '语言能力']),
-      taste: grab(lines, ['做菜口味', '口味']),
-      expYears: grab(lines, ['工作经验', '工作经历年限', '从业年限']),
-      eduSkill: grab(lines, ['早教技能']),
-      custEval: grab(lines, ['客户评价']),
-      selfEval: grab(lines, ['自我评价']),
-      cert: grab(lines, ['技能证书', '证书']),
-      other: grab(lines, ['其它', '其他']),
-      workExpIntro: grab(lines, ['工作经历', '工作经验']),
+      nation: grab(lines, FIELD_ALIASES.nation),
+      family: grab(lines, FIELD_ALIASES.family),
+      language: grab(lines, FIELD_ALIASES.language),
+      taste: grab(lines, FIELD_ALIASES.taste),
+      expYears: grab(lines, FIELD_ALIASES.expYears),
+      eduSkill: grab(lines, FIELD_ALIASES.eduSkill),
+      custEval: grab(lines, FIELD_ALIASES.custEval),
+      selfEval: grab(lines, FIELD_ALIASES.selfEval),
+      cert: grab(lines, FIELD_ALIASES.cert),
+      other: grab(lines, FIELD_ALIASES.other),
+      workExpIntro: grab(lines, FIELD_ALIASES.workExpIntro),
+      phone: '',
+      jobType: mapJobTypes(grab(lines, FIELD_ALIASES.jobType)),
+      marriage: grab(lines, FIELD_ALIASES.marriage),
+      address: grab(lines, FIELD_ALIASES.address),
+      salary: grab(lines, FIELD_ALIASES.salary),
+      region: grab(lines, FIELD_ALIASES.region),
+      drive: grab(lines, FIELD_ALIASES.drive),
       experiences: [],
     };
+    // 年龄清洗：「52岁135…黄小妍带小月龄」→「52岁」；日期型出生值（1968.10.26）保留原样
+    const ageRaw = grab(lines, FIELD_ALIASES.age);
+    const am = ageRaw.match(/^\d{1,3}\s*岁/);
+    r.age = am ? am[0].replace(/\s/g, '') : ageRaw;
 
-    const FIELD_KEYS = ['姓名', '名字', '性别', '出生', '年龄', '身高', '体重', '籍贯', '学历', '生肖', '民族', '家庭情况', '语言', '口味', '工作经验', '早教技能', '客户评价', '自我评价', '技能证书', '证书', '其它', '其他', '工作经历', '个人简介', '个人简历'];
+    // 电话：先找带标签的（排除身份证/证件号行），再找无标签的独立行/同行
+    const phoneLines = lines.filter((l) => !/身份证|证件号|银行卡/.test(l));
+    const phoneVal = grab(phoneLines, FIELD_ALIASES.phone);
+    const pm = phoneVal.match(/1[3-9]\d{9}/);
+    if (pm) r.phone = pm[0];
+    else {
+      for (const line of phoneLines) {
+        const m = line.match(/(?<!\d)(1[3-9]\d{9})(?!\d)/);
+        if (m) { r.phone = m[1]; break; }
+      }
+    }
+
+    // 姓名兜底：labeled 姓名无效（空/超长/脱敏「X家政员」）时，从「X的手机号」「名字+电话」「电话+名字」、独立短行取名
+    // 号码后的 2-3 字常粘着动词/地名（「黄小妍带小月龄」→「黄小妍」），按停用字裁尾
+    const NAME_TAIL_STOP = /[带做接在找会住想干上学去到有主帮照看管洗煮]/;
+    const trimNameTail = (s) => {
+      for (let i = 2; i < s.length; i++) if (NAME_TAIL_STOP.test(s[i])) return s.slice(0, i);
+      return s;
+    };
+    const validName = (s) => /^[一-龥]{2,4}$/.test(s || '') && !/(阿姨|家政员)$/.test(s);
+    // 脱敏标签要从原始取值里认（cleanName 已经把它剥掉了）
+    const rawName = grab(lines, FIELD_ALIASES.name);
+    const masked = rawName.match(/^([一-龥]{1,2})家政员/);
+    if (!validName(r.name)) {
+      const cands = [];
+      const push = (n, prio) => {
+        const t = trimNameTail(n || '');
+        if (!/^[一-龥]{2,4}$/.test(t)) return;
+        if (/(阿姨|家政员)$/.test(t)) return;
+        // 标签词（「客户姓名：」的「客户」）和动词开头（「接不带睡的」）都不是名字
+        if (/^(接|在|带|做|找|上|钟点|手机|电话|姓名|名字|籍贯|年龄|身高|体重|类型|学历|民族|家政|语言|生肖|婚姻|烹饪|口味|技能|证书|证件|评价|自我|特长|其它|其他|健康|工资|薪资|区域|开车|宠物|外派|要求|意向|现住|现居|地址|休息|时间|背景|家庭|子女|婚史)/.test(t)) return;
+        cands.push({ n: t, prio });
+      };
+      const mA = text.match(/([一-龥]{2,4})的手机号/);
+      if (mA && !/阿姨|大姐|姐|老师|先生|女士/.test(mA[1])) push(mA[1], 1);
+      for (const line of phoneLines) {
+        const phoneAt = line.search(/1[3-9]\d{9}/);
+        if (phoneAt < 0) continue;
+        // 「姓名：卢家政员13900000001卢小雅番禺市桥」：紧挨号码前的「X家政员」是脱敏标签，号前那段不能当名字，真名在号后
+        const preSeg = line.slice(0, phoneAt);
+        const prefixIsMasked = /家政员\s*\d{0,4}\s*$/.test(preSeg);
+        if (!prefixIsMasked) {
+          // 名字优先按 3 字取（2-3 字为常见名，4 字多为名字+地名粘连，如「韦利富白云嘉和望岗159…」）
+          const before = line.match(/(?:^|[\s，,、:：])([一-龥]{3}|[一-龥]{2})\d{0,4}[一-龥]{0,6}1[3-9]\d{9}/);
+          if (before) push(before[1], 1);
+        }
+        // 「李小兰姓名：李家政员13900000004…」：名字在行首，后面才是脱敏标签
+        const atStart = line.match(/^([一-龥]{2,3})(?=[^\s]*?(?:姓名|名字|家政员|的手机号))/);
+        if (atStart) push(atStart[1], 1);
+        const after = line.match(/1[3-9]\d{9}\s*([一-龥]{2,3})/);
+        if (after) push(after[1], prefixIsMasked ? 0 : 1);
+      }
+      // 独立短行姓名（无「姓名：」标签，如首行孤零零一个名字；或「叶小萍育儿」这种名字+工种）
+      for (const line of lines.slice(0, 8)) {
+        const role = line.match(/^([一-龥]{2,3})(?:阿姨|育儿|育婴|保姆|月嫂|钟点|保洁|护工)$/);
+        if (role) { push(role[1], 1); continue; }
+        if (/^[一-龥]{2,4}$/.test(line) && !/^(阿姨|手机|电话|钟点|白班|住家|上午|下午|育儿|育婴|保姆|月嫂|养老|保洁|早教|个人简历|个人简介|自我简介|自我介绍|阿姨推荐|基本情况|技能特长|工作经验|工作经历|语言能力|烹饪能力|自我评价|家庭情况)/.test(line)) push(line, 1);
+      }
+      cands.sort((a, b) => a.prio - b.prio); // 稳定排序：同优先级保持原插入顺序
+      const names = cands.map((c) => c.n);
+      // 脱敏卡片优先取与标签同姓的候选，取不到就不猜（宁可留空，也不填「X家政员」这类假名）
+      const pick = masked ? names.find((n) => n[0] === masked[1][0]) : names[0];
+      if (pick) r.name = pick;
+      else if (!/^[一-龥]{2,4}$/.test(r.name || '') || /家政员/.test(r.name)) r.name = '';
+    }
+
+    const FIELD_KEYS = [...new Set(Object.values(FIELD_ALIASES).flat())];
     const isFieldLine = (line) => FIELD_KEYS.some((k) => new RegExp('^' + k + '\\s*[:：]').test(line));
 
-    for (const line of lines) {
+    for (const rawLine of lines) {
       // 出生年份等非经历行不参与经历匹配
-      if (/出生|毕业|身份证/.test(line)) continue;
-      let m = line.match(EXP_RE) || line.match(EXP_RE_NOW);
-      let endYear = '', endMonth = '', body;
-      if (m) {
-        endYear = /至今|现在|今/.test(m[3]) ? '' : m[3];
-        endMonth = m[4] || '';
-        body = m[5] || '';
-      } else {
-        m = line.match(EXP_SINGLE_RE);
-        if (!m) {
+      if (/出生|毕业|身份证/.test(rawLine)) continue;
+      // 剥离行首「工作经历：」类标签（时间段与标签同在一行时，如「工作经历：2018年至2019年…」）
+      const line = rawLine.replace(/^(工作经历|工作经验|家政经历)\s*[:：]?[^0-9]{0,15}/, '');
+      let startYear = '', startMonth = '', endYear = '', endMonth = '', body = '';
+      let matched = false;
+      const mm = line.match(EXP_RE);
+      if (mm) {
+        const m1 = mm[2] ? monthNum(mm[2]) : 0;
+        const m2 = mm[5] ? monthNum(mm[5]) : 0;
+        if (m1 <= 12 && m2 <= 12) {
+          matched = true;
+          startYear = mm[1];
+          startMonth = mm[2] ? String(m1).padStart(2, '0') : '';
+          endYear = mm[3] || '';
+          endMonth = mm[5] ? String(m2).padStart(2, '0') : (SPECIAL_MONTH[mm[4]] || '');
+          body = mm[7] || '';
+        }
+      }
+      if (!matched) {
+        const ms = line.match(EXP_SINGLE_RE);
+        if (!ms || (ms[2] && monthNum(ms[2]) > 12)) {
           // 延续行（如 ①科学领域，②健康领域…）：并入上一条经历
           const last = r.experiences[r.experiences.length - 1];
-          if (last && !isFieldLine(line) && !/^\d{4}/.test(line)) last.body += ' ' + line;
+          if (last && !isFieldLine(line) && !isFieldLine(rawLine) && !/^\d{4}/.test(line)) last.body += ' ' + line;
           continue;
         }
-        // 单时间点：「至今」类写法只当起点
-        body = m[3] || '';
+        matched = true;
+        startYear = ms[1];
+        startMonth = ms[2] ? String(monthNum(ms[2])).padStart(2, '0') : '';
+        endMonth = ms[3] ? SPECIAL_MONTH[ms[3]] : '';
+        body = (ms[4] || '').replace(INLINE_END_RE, (all, y, mo) => {
+          endYear = y;
+          if (mo && +mo <= 12) endMonth = String(+mo).padStart(2, '0');
+          return ' ';
+        });
       }
-      const startYear = m[1], startMonth = m[2] || '';
-      body = body.replace(/^[，,、.\s]+/, '').trim();
-      if (!body) continue;
-      const startTxt = startMonth ? `${startYear}-${String(startMonth).padStart(2, '0')}` : `${startYear}`;
-      const endTxt = endYear ? (endMonth ? `${endYear}-${String(endMonth).padStart(2, '0')}` : `${endYear}`) : '';
+      body = body.replace(/^[年，,、.\s]+/, '').trim();
+      if (!body || /^[元块万千]/.test(body)) continue;
+      const startTxt = startMonth ? `${startYear}-${startMonth}` : `${startYear}`;
+      const endTxt = endYear ? (endMonth ? `${endYear}-${endMonth}` : `${endYear}`) : '';
       const period = endTxt ? `${startTxt}~${endTxt}` : startTxt;
       r.experiences.push({ startYear, startMonth, endYear, endMonth, period, body });
     }
     return r;
+  }
+
+  // 语言字符串 → 站点选项（含白话→粤语等别名）
+  function matchLanguages(langStr) {
+    if (!langStr) return [];
+    const OPTIONS = ['普通话', '粤语', '客家话', '潮汕话', '英语'];
+    const ALIAS = { '白话': '粤语', '广东话': '粤语', '潮州话': '潮汕话', '潮汕': '潮汕话' };
+    let s = langStr;
+    const found = [];
+    for (const [alias, target] of Object.entries(ALIAS)) {
+      if (s.includes(alias) && !found.includes(target)) { found.push(target); s = s.split(alias).join(''); }
+    }
+    for (const opt of OPTIONS) if (s.includes(opt) && !found.includes(opt)) found.push(opt);
+    return found;
   }
 
   // 组装「自我评价/自我介绍」全文（体重、语言、口味等无独立字段的信息并入此处）
@@ -253,8 +449,8 @@
     return true;
   }
 
-  // 打开指定 label 的下拉并依次点选 values（单选取第一个）
-  async function pickSelect(labelText, values) {
+  // 打开指定 label 的下拉并依次点选 values（单选取第一个；全部未命中时回读真实选项供校准）
+  async function pickSelect(labelText, values, log) {
     if (!values || !values.length) return false;
     const item = findFormItem(labelText);
     if (!item) return false;
@@ -272,23 +468,17 @@
       if (clickOption(dd, v)) hit++;
       await sleep(250);
     }
+    if (!hit && log) {
+      const opts = [...dd.querySelectorAll('li')].map((li) => li.textContent.replace(/\s/g, '')).filter(Boolean).slice(0, 40);
+      try {
+        window.__hmrf = window.__hmrf || {};
+        window.__hmrf.selectOptions = (window.__hmrf.selectOptions || []).concat([{ label: labelText, wanted: values, options: opts }]);
+      } catch (e) {}
+      log(`⚠️ ${labelText} 未匹配：想要 ${values.join('/')}，可选 ${opts.slice(0, 12).join('、')}${opts.length > 12 ? '…' : ''}（已记录 __hmrf.selectOptions）`);
+    }
     closeAllDropdowns();
     await sleep(150);
     return hit > 0;
-  }
-
-  // 语言字符串 → 站点选项（含白话→粤语等别名）
-  function matchLanguages(langStr) {
-    if (!langStr) return [];
-    const OPTIONS = ['普通话', '粤语', '客家话', '潮汕话', '英语'];
-    const ALIAS = { '白话': '粤语', '广东话': '粤语', '潮州话': '潮汕话', '潮汕': '潮汕话' };
-    let s = langStr;
-    const found = [];
-    for (const [alias, target] of Object.entries(ALIAS)) {
-      if (s.includes(alias) && !found.includes(target)) { found.push(target); s = s.split(alias).join(''); }
-    }
-    for (const opt of OPTIONS) if (s.includes(opt) && !found.includes(opt)) found.push(opt);
-    return found;
   }
 
   // 从经历内容推断「主要工作」
@@ -316,13 +506,24 @@
     ok('身高', parsed.height);
     ok('家庭情况', parsed.family);
 
-    // 下拉选择项：学历（单选）、语言能力（多选，含白话→粤语别名）、主要工作（单选，按经历关键词推断）
-    const ok2 = async (label, vals) => log(`${await pickSelect(label, vals) ? '✅' : '⏭️'} ${label}${vals && vals.length ? '' : '（无数据）'}`);
+    // 电话：表单标签不确定，按候选依次尝试
+    if (parsed.phone) {
+      let filled = false;
+      for (const lab of ['手机号', '联系电话', '手机']) {
+        if (fillField(lab, parsed.phone)) { log(`✅ ${lab} ${parsed.phone}`); filled = true; break; }
+      }
+      if (!filled) log(`⏭️ 电话解析为 ${parsed.phone}，但未找到对应表单字段`);
+    }
+
+    // 下拉选择项：学历（单选）、语言能力（多选，含白话→粤语别名）、主要工作（类型字段直取优先，关键词推断兜底）
+    const ok2 = async (label, vals) => log(`${await pickSelect(label, vals, log) ? '✅' : '⏭️'} ${label}${vals && vals.length ? '' : '（无数据）'}`);
     if (parsed.education) await ok2('学历情况', [parsed.education]);
     const langs = matchLanguages(parsed.language);
     if (parsed.language) await ok2('语言能力', langs);
     const job = inferJobType(parsed);
-    await ok2('主要工作', job ? [job] : []);
+    // 单选下拉会被后点项覆盖，倒序让首选最后点（多选则全选，顺序无关）
+    const jobVals = parsed.jobType && parsed.jobType.length ? parsed.jobType : (job ? [job] : []);
+    await ok2('主要工作', [...jobVals].reverse());
 
     const intro = buildSelfIntro(parsed);
     if (intro) {
@@ -339,6 +540,15 @@
     } else {
       log('⏭️ 自我评价：未解析到可用内容');
     }
+
+    // 附加信息：解析出来供参考（可复制），不注入阿姨展示页
+    const extras = [];
+    if (parsed.marriage) extras.push('婚姻：' + parsed.marriage);
+    if (parsed.address) extras.push('现住：' + parsed.address);
+    if (parsed.salary) extras.push('期望薪资：' + parsed.salary);
+    if (parsed.region) extras.push('接单区域：' + parsed.region);
+    if (parsed.drive) extras.push('开车/电动车：' + parsed.drive);
+    if (extras.length) log('ℹ️ 附加信息（仅展示，未填入）：' + extras.join('；'));
 
     if (parsed.experiences.length) {
       log(`—— 工作经历：共 ${parsed.experiences.length} 条 ——`);
@@ -405,6 +615,14 @@
 2024年3月在阳江星月诚服月子中心护理宝宝
 2024年9月——2026年9月在阳江带2月宝，辅食添加制作，互动游戏，早教
 【自我评价】：性格温和，不计较，有耐心，有爱心，有责任心。`,
+    '示例：短格式卡片': `示例丁的手机号
+
+13900000011
+年龄：42岁
+类型：住家养老
+籍贯：贵州黔南布依族苗族自治州
+工作经验：9年
+电子简历，点击查看：https://example.com/hmInfoH5?id=demo&tenantId=0&userId=0`,
   };
 
   const LS = {
@@ -478,7 +696,7 @@
     const panel = document.createElement('div');
     panel.id = 'hmrf-panel';
     panel.innerHTML = `
-      <div id="hmrf-head"><span>📋 简历自动填写 v0.4.2</span><span id="hmrf-close" style="cursor:pointer" title="收回圆标">✕</span></div>
+      <div id="hmrf-head"><span>📋 简历自动填写 v0.5.0</span><span id="hmrf-close" style="cursor:pointer" title="收回圆标">✕</span></div>
       <div id="hmrf-body">
         <textarea id="hmrf-ta" placeholder="把阿姨的简历文本粘贴到这里，然后点「解析并填入」"></textarea>
         <div class="hmrf-row">
@@ -526,7 +744,7 @@
       if (!text) { log('请先粘贴简历文本'); return; }
       log('解析中…');
       const parsed = parseResume(text);
-      log(`解析结果：姓名=${parsed.name || '？'}，经历 ${parsed.experiences.length} 条`);
+      log(`解析结果：姓名=${parsed.name || '？'}，电话=${parsed.phone || '？'}，主要工作=${(parsed.jobType || []).join('/') || '？'}，经历 ${parsed.experiences.length} 条`);
       await fillAll(parsed, log);
     };
     panel.querySelector('#hmrf-clear').onclick = () => { panel.querySelector('#hmrf-ta').value = ''; logBox.textContent = ''; };

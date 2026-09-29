@@ -1,6 +1,6 @@
-// 解析器单测：从 userscript 中提取纯解析部分运行
+// 打印 3 份示例简历的解析结果与自我介绍（肉眼核对用；断言在 test/run-tests.js）
 const fs = require('fs');
-const src = fs.readFileSync(__dirname + '/hejmeng-resume-fill.user.js', 'utf8');
+const src = fs.readFileSync(__dirname + '/../hejmeng-resume-fill.user.js', 'utf8');
 const begin = src.indexOf('/* ==================== 简历解析器');
 const end = src.indexOf('/* ==================== 页面填充');
 eval(src.slice(begin, end));

@@ -1,0 +1,14 @@
+# 群聊原始导出与抽样（体积大、含阿姨姓名手机号，仅本机使用）
+texts/
+texts$f
+sampled_resumes.txt
+
+# 回归数据：300 条快照 + 48 条金标准，含真实姓名与手机号，只留本机
+# 需要时用 gen_fixtures.py / label_gold.py 从 texts/ 重新生成
+test/fixtures.json
+test/gold-candidates.txt
+test/label_gold.py
+
+# Python
+__pycache__/
+*.py[cod]

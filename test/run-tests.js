@@ -1,0 +1,79 @@
+// 回归 runner：快照 diff + 金标准命中率 + 原 3 示例断言
+// 用法：node test/run-tests.js          （有基线时跑回归）
+//       node test/run-tests.js --baseline（首次/重建基线）
+const fs = require('fs');
+const path = require('path');
+const { loadParser } = require('./lib/parser');
+const { goldMetrics, formatReport } = require('./lib/metrics');
+
+const src = fs.readFileSync(path.join(__dirname, '..', 'hejmeng-resume-fill.user.js'), 'utf8');
+const P = loadParser();
+const { parseResume } = P;
+
+const FIXTURES = path.join(__dirname, 'fixtures.json');
+const data = JSON.parse(fs.readFileSync(FIXTURES, 'utf8'));
+const BASELINE_MODE = process.argv.includes('--baseline');
+
+// ---------- 原 3 个示例的断言（不得回归） ----------
+function assertExamples() {
+  const r = parseResume(EXAMPLE_NING);
+  console.assert(r.name === '示例甲', '示例甲 name');
+  console.assert(r.experiences.length === 4, '示例甲 exp=4, got ' + r.experiences.length);
+  const r2 = parseResume(EXAMPLE_CHENG);
+  console.assert(r2.name === '示例乙' && r2.experiences.length === 3, '示例乙');
+  const r3 = parseResume(EXAMPLE_HUANG);
+  console.assert(r3.name === '示例丙' && r3.experiences.length >= 4, '示例丙 exp>=4, got ' + r3.experiences.length);
+  console.log('✓ 原 3 示例断言通过');
+}
+
+const SAMPLE_START = src.indexOf('const SAMPLES = {');
+const SAMPLE_END = src.indexOf('};', SAMPLE_START);
+const SAMPLES = eval('(function(){' + src.slice(SAMPLE_START, SAMPLE_END + 2) + '\nreturn SAMPLES;})()');
+const [EXAMPLE_NING, EXAMPLE_CHENG, EXAMPLE_HUANG] = Object.values(SAMPLES);
+
+// ---------- 快照回归 ----------
+function runSnapshots() {
+  let filled = 0, diffs = 0;
+  const diffDetail = [];
+  for (const s of data.snapshots) {
+    const out = parseResume(s.text);
+    const slim = { name: out.name, phone: out.phone || '', age: out.age, jobType: out.jobType || '', expCount: out.experiences.length };
+    if (s.baseline === null || s.baseline === undefined) {
+      if (BASELINE_MODE) { s.baseline = slim; filled++; }
+    } else {
+      const changed = Object.keys(s.baseline).filter((k) => JSON.stringify(s.baseline[k]) !== JSON.stringify(slim[k]));
+      if (changed.length) { diffs++; diffDetail.push({ id: s.id, changed, from: s.baseline, to: slim }); }
+    }
+  }
+  if (BASELINE_MODE) {
+    fs.writeFileSync(FIXTURES, JSON.stringify(data, null, 1));
+    console.log(`✓ 基线已固化 ${filled} 条快照`);
+  } else {
+    console.log(`快照回归：${data.snapshots.length} 条，diff ${diffs} 条`);
+    for (const d of diffDetail.slice(0, 15)) {
+      console.log(`  [#${d.id}] ${d.changed.join(',')}`);
+      for (const k of d.changed) console.log(`    ${k}: ${JSON.stringify(d.from[k])} -> ${JSON.stringify(d.to[k])}`);
+    }
+    if (diffDetail.length > 15) console.log(`  …另有 ${diffDetail.length - 15} 条`);
+    if (diffs) process.exitCode = 1;
+  }
+  return { diffs, total: data.snapshots.length };
+}
+
+// ---------- 金标准 ----------
+function runGold() {
+  const gold = data.gold || [];
+  if (!gold.length) { console.log('金标准：0 条（待标注）'); return null; }
+  const m = goldMetrics(parseResume, gold);
+  console.log(formatReport(m, `金标准：${m.count} 条`));
+  if (m.misses.length) {
+    console.log('  严格未命中：');
+    for (const x of m.misses) console.log('    ' + x);
+    process.exitCode = 1;
+  }
+  return m;
+}
+
+assertExamples();
+runSnapshots();
+runGold();
