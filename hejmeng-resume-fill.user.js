@@ -498,17 +498,18 @@
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   }
 
+  // 命中就点选，返回命中的选项文字（供调用方去重：同一选项点两次会被多选反选掉）
   function clickOption(dropdown, text) {
-    if (!dropdown) return false;
+    if (!dropdown) return '';
     const norm = (s) => (s || '').replace(/\s/g, '');
     const items = [...dropdown.querySelectorAll('li')].filter((li) => !li.classList.contains('is-disabled'));
     let li = items.find((i) => norm(i.textContent) === norm(text));
     if (!li) li = items.find((i) => norm(i.textContent).includes(norm(text)) || norm(text).includes(norm(i.textContent)));
-    if (!li) return false;
+    if (!li) return '';
     for (const type of ['mousedown', 'mouseup', 'click']) {
       li.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
     }
-    return true;
+    return norm(li.textContent);
   }
 
   // 打开指定 label 的下拉并依次点选 values（单选取第一个；全部未命中时回读真实选项供校准）
@@ -526,8 +527,11 @@
     const dd = pops[pops.length - 1];
     if (!dd) return false;
     let hit = 0;
+    const clicked = new Set();
     for (const v of values) {
-      if (clickOption(dd, v)) hit++;
+      const key = clickOption(dd, v);
+      // 多候选可能命中同一个选项（如「高级早教师证」「早教师证」「早教」都指向「早教证」），只点一次
+      if (key && !clicked.has(key)) { clicked.add(key); hit++; }
       await sleep(250);
     }
     if (!hit && log) {
@@ -619,19 +623,21 @@
     const jobVals = parsed.jobType && parsed.jobType.length ? parsed.jobType : (job ? [job] : []);
     await ok2('主要工作', [...jobVals].reverse());
 
-    // 证书：站点要么是下拉多选、要么是勾选框，简历写法和选项名经常对不上，逐个候选试
+    // 证书：站点字段叫「证书证件」（下拉多选），简历写法和选项名经常对不上，逐个候选试；
+    // 万一站点改成勾选框也能勾（pickCheckbox）。两个都没命中就把真实选项记进面板日志和 __hmrf.selectOptions
     const certs = parsed.certs && parsed.certs.length ? parsed.certs : [];
     if (certs.length) {
+      const certLabels = ['证书证件', '证书', '技能证书', '持有证书', '证件'];
       let done = false;
-      for (const lab of ['证书', '技能证书', '持有证书', '证件']) {
+      for (const lab of certLabels) {
         if (await pickSelect(lab, certs, log)) { done = true; log(`✅ ${lab}（勾选 ${certs.join('/')}）`); break; }
       }
       if (!done) {
-        for (const lab of ['证书', '技能证书', '持有证书', '证件']) {
+        for (const lab of certLabels) {
           if (await pickCheckbox(lab, certs, log)) { done = true; log(`✅ ${lab}（勾选 ${certs.join('/')}）`); break; }
         }
       }
-      if (!done) log(`⏭️ 证书：未找到可勾选的证书字段，解析到 ${certs.join('、')}，请人工勾选`);
+      if (!done) log(`⏭️ 证书证件：未找到可勾选的证书字段，解析到 ${certs.join('、')}，请人工勾选`);
     }
 
     const intro = buildSelfIntro(parsed);
