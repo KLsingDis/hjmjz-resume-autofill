@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.3.1
-// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单（兼容 Tampermonkey/Violentmonkey，SPA 路由监听）
+// @version      0.4.0
+// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单，下拉（学历/语言/主要工作）自动匹配，工作经历按时间段逐条填入（兼容 Tampermonkey/Violentmonkey，SPA 路由监听）
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
 // @grant        none
@@ -234,6 +234,80 @@
     return true;
   }
 
+  /* ---------- 下拉选择项自动匹配（el-select） ---------- */
+
+  function closeAllDropdowns() {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  }
+
+  function clickOption(dropdown, text) {
+    if (!dropdown) return false;
+    const norm = (s) => (s || '').replace(/\s/g, '');
+    const items = [...dropdown.querySelectorAll('li')].filter((li) => !li.classList.contains('is-disabled'));
+    let li = items.find((i) => norm(i.textContent) === norm(text));
+    if (!li) li = items.find((i) => norm(i.textContent).includes(norm(text)) || norm(text).includes(norm(i.textContent)));
+    if (!li) return false;
+    for (const type of ['mousedown', 'mouseup', 'click']) {
+      li.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+    }
+    return true;
+  }
+
+  // 打开指定 label 的下拉并依次点选 values（单选取第一个）
+  async function pickSelect(labelText, values) {
+    if (!values || !values.length) return false;
+    const item = findFormItem(labelText);
+    if (!item) return false;
+    const inp = item.querySelector('input');
+    if (!inp || inp.disabled) return false;
+    closeAllDropdowns();
+    await sleep(200);
+    inp.click();
+    await sleep(400);
+    const pops = [...document.querySelectorAll('.el-select-dropdown')].filter((d) => d.offsetWidth > 0);
+    const dd = pops[pops.length - 1];
+    if (!dd) return false;
+    let hit = 0;
+    for (const v of values) {
+      if (clickOption(dd, v)) hit++;
+      await sleep(250);
+    }
+    closeAllDropdowns();
+    await sleep(150);
+    return hit > 0;
+  }
+
+  // 语言字符串 → 站点选项（含白话→粤语等别名）
+  function matchLanguages(langStr) {
+    if (!langStr) return [];
+    const OPTIONS = ['普通话', '粤语', '客家话', '潮汕话', '英语'];
+    const ALIAS = { '白话': '粤语', '广东话': '粤语', '潮州话': '潮汕话', '潮汕': '潮汕话' };
+    let s = langStr;
+    const found = [];
+    for (const [alias, target] of Object.entries(ALIAS)) {
+      if (s.includes(alias) && !found.includes(target)) { found.push(target); s = s.split(alias).join(''); }
+    }
+    for (const opt of OPTIONS) if (s.includes(opt) && !found.includes(opt)) found.push(opt);
+    return found;
+  }
+
+  // 从经历内容推断「主要工作」
+  function inferJobType(r) {
+    const latest = r.experiences.length ? r.experiences[r.experiences.length - 1].body : '';
+    const all = `${r.workExpIntro} ${r.experiences.map((e) => e.body).join(' ')} ${r.eduSkill} ${r.cert}`;
+    const RULES = [
+      ['月嫂', /月嫂|月子中心|月子会所/],
+      ['住家养老', /养老|护工|陪护|病人/],
+      ['日常保洁', /保洁|清洁|收纳/],
+      ['住家育婴', /育婴|育儿|带.{0,3}宝宝|带宝|辅食|冲奶|带睡|混合喂养/],
+      ['早教', /早教|幼教|幼儿老师|幼儿园|家教/],
+      ['住家保姆', /煮饭|做饭|搞卫生|家务|家政|买菜|烧饭/],
+    ];
+    for (const [job, re] of RULES) if (re.test(latest)) return job;
+    for (const [job, re] of RULES) if (re.test(all)) return job;
+    return '';
+  }
+
   async function fillAll(parsed, log) {
     const ok = (label, v) => log(`${fillField(label, v) ? '✅' : '⏭️'} ${label}${v ? '' : '（无数据或字段不存在）'}`);
 
@@ -241,6 +315,14 @@
     ok('民族', parsed.nation);
     ok('身高', parsed.height);
     ok('家庭情况', parsed.family);
+
+    // 下拉选择项：学历（单选）、语言能力（多选，含白话→粤语别名）、主要工作（单选，按经历关键词推断）
+    const ok2 = async (label, vals) => log(`${await pickSelect(label, vals) ? '✅' : '⏭️'} ${label}${vals && vals.length ? '' : '（无数据）'}`);
+    if (parsed.education) await ok2('学历情况', [parsed.education]);
+    const langs = matchLanguages(parsed.language);
+    if (parsed.language) await ok2('语言能力', langs);
+    const job = inferJobType(parsed);
+    await ok2('主要工作', job ? [job] : []);
 
     const intro = buildSelfIntro(parsed);
     if (intro) {
@@ -267,7 +349,7 @@
     } else {
       log('⏭️ 工作经历：未解析到时间段条目');
     }
-    log('完成。请人工核对带 * 的必填项（手机、身份证、求职状态、主要工作等）与下拉选择项。');
+    log('完成。请人工核对带 * 的必填项（手机、身份证等）。籍贯保存时以身份证自动解析为准，可跳过。');
   }
 
   /* ==================== 悬浮窗 UI ==================== */
@@ -396,7 +478,7 @@
     const panel = document.createElement('div');
     panel.id = 'hmrf-panel';
     panel.innerHTML = `
-      <div id="hmrf-head"><span>📋 简历自动填写 v0.3</span><span id="hmrf-close" style="cursor:pointer" title="收回圆标">✕</span></div>
+      <div id="hmrf-head"><span>📋 简历自动填写 v0.4</span><span id="hmrf-close" style="cursor:pointer" title="收回圆标">✕</span></div>
       <div id="hmrf-body">
         <textarea id="hmrf-ta" placeholder="把阿姨的简历文本粘贴到这里，然后点「解析并填入」"></textarea>
         <div class="hmrf-row">
