@@ -135,6 +135,59 @@ eq('报障：❤️ 结尾不并进经历正文', /❤️|主要服务城市/.te
 eq('报障：经历条数', rep.experiences.length, 2);
 eq('报障：2025.7～2026.7 起止月', [rep.experiences[1].period, rep.experiences[1].endMonth], ['2025-07~2026-07', '07']);
 
+// ---------- v0.5.3 报障修复：自我介绍混入年龄/籍贯、证书没勾上、部分工作经历没解析出来 ----------
+// 1) 一条行里塞了好几段经历，要按「新时段起点」切开
+const MULTI_EXP = `姓名：李四妹
+年龄:，44岁
+籍贯：广东茂名
+学历：初中
+语言：粤语，普通话
+证书：育婴证
+工作经历：2023年一2024年在天河区带4个月男宝宝，工作内容煮3个人餐120平方卫生，宝宝日常生活起居。2024年7月一2025年8月带7个月女宝宝，2025年10月一2026年8月在佛山带6个月男宝宝，会手指操，读绘本，科学带宝宝`;
+const multiExp = P.parseResume(MULTI_EXP);
+eq('一行多段经历：条数', multiExp.experiences.length, 3);
+eq('一行多段经历：第1段时段', multiExp.experiences[0].period, '2023~2024');
+eq('一行多段经历：第2段时段', multiExp.experiences[1].period, '2024-07~2025-08');
+eq('一行多段经历：第3段时段', multiExp.experiences[2].period, '2025-10~2026-08');
+eq('一行多段经历：第3段正文不带上时间段', /^\d|2025年/.test(multiExp.experiences[2].body), false);
+eq('年龄前面的标点被清掉', multiExp.age, '44岁');
+const multiIntro = P.buildSelfIntro(multiExp);
+eq('自我介绍不含年龄', /\d+岁/.test(multiIntro), false);
+eq('自我介绍不含籍贯（来自哪里）', /茂名/.test(multiIntro), false);
+
+// 2) 「技能特长和能力：」这种标题独占一行：值在下一行，且不能并进上一条经历
+const SKILL_BLOCK = `姓名：王五妹
+学历:大专
+工作经历:
+2020年3月到2025年4月份在淘金做钟点工 做饭搞卫生
+2025年5月到现在在嘉禾望岗附近做饭搞卫生
+技能特长和能力：
+ 粤菜，辣菜，煲汤，家常菜，整理收纳 等等，卫生打扫干净
+自我评价:做饭好吃 能吃苦耐劳，卫生干净`;
+const skillBlock = P.parseResume(SKILL_BLOCK);
+eq('技能特长标题独占一行：取值', skillBlock.other, '粤菜，辣菜，煲汤，家常菜，整理收纳 等等，卫生打扫干净');
+eq('技能特长不并进上一条经历', /粤菜|整理收纳/.test(skillBlock.experiences[skillBlock.experiences.length - 1].body), false);
+eq('至今的经历只填开始时间', skillBlock.experiences[1].period, '2025-05');
+eq('经历条数不被标题行影响', skillBlock.experiences.length, 2);
+
+// 3) 自我介绍不出现「46岁岁」「壮族族」这种叠加
+const DUP_TAIL = P.parseResume(`姓名：赵六妹
+年龄：46岁
+民族：壮族
+学历：初中`);
+const dupIntro = P.buildSelfIntro(DUP_TAIL);
+eq('自我介绍不出现「岁岁」', /岁岁/.test(dupIntro), false);
+eq('自我介绍不出现「族族」', /族族/.test(dupIntro), false);
+
+// 4) 证书同义词 → 站点真实选项名（含「点两次被反选」的复现用例）
+eq('证书同义词：育婴证→育婴师证', P.certTargets('育婴证'), ['育婴师证']);
+eq('证书同义词：幼师证→幼师资格证书', P.certTargets('幼师证'), ['幼师资格证书']);
+eq('证书同义词：高级母婴护理师证→母婴护理证', P.certTargets('高级母婴护理师证'), ['母婴护理证']);
+eq('证书同义词：多个证书', P.certTargets('教师资格证、保育证'), ['教师资格证书', '保育员证']);
+eq('证书同义词：营养配餐师不被营养师抢', P.certTargets('营养配餐师'), ['营养配餐师']);
+eq('证书同义词：早教师证→早教证', P.certTargets('高级早教师证'), ['早教证']);
+eq('证书同义词：无关写法不硬套', P.certTargets('九项体检报告合格'), []);
+
 console.log(`✓ 格式用例 ${pass} 通过${fails.length ? `，${fails.length} 失败` : ''}`);
 for (const f of fails) console.log('  ✗ ' + f);
 if (fails.length) process.exitCode = 1;

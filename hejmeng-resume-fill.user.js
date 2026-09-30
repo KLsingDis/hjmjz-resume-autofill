@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.5.2
+// @version      0.5.3
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -13,7 +13,7 @@
   'use strict';
 
   // 面板上显示的版本号：必须和文件头 @version 一致（test/format-cases.js 会断言，防止对不上）
-  const VERSION = '0.5.2';
+  const VERSION = '0.5.3';
 
   /* ==================== 简历解析器（纯规则，可单测） ==================== */
 
@@ -30,17 +30,27 @@
       .replace(/[～]/g, '~');
   }
 
+  // 只剩标点的取值 = 这行其实是标题（「工作经历：」「技能特长和能力：」），值不在这行
+  const isHeadingOnly = (v) => !v || /^[::：,，.。、;；]+$/.test(v) || /[:：]$/.test(v);
+
   function grab(lines, keys) {
     // 长键优先：「想找工作类型」必须赢过它的前缀「想找工作」，否则取值会带上「类型（住家、白班…）」这段尾巴
     const sortedKeys = [...keys].sort((a, b) => b.length - a.length);
-    for (const line of lines) {
-      const l = nf(line);
+    for (let i = 0; i < lines.length; i++) {
+      const l = nf(lines[i]);
       for (const k of sortedKeys) {
-        const m = l.match(new RegExp('^' + k + '\\s*[:]?\\s*(.+)$'));
+        const m = l.match(new RegExp('^' + k + '\\s*[:]?\\s*(.*)$'));
         if (!m) continue;
-        const v = m[1].replace(/[,，.。]$/, '').trim();
-        // 排除「工作经历：」这类空标题行被回溯匹配成标点
-        if (v && !/^[::：,，.。、;；]+$/.test(v)) return v;
+        let v = (m[1] || '').replace(/[,，.。]$/, '').trim();
+        if (isHeadingOnly(v)) {
+          // 标签独占一行（「技能特长和能力：」这种带尾巴的标题也算）→ 值在下一行；
+          // 下一行是字段行 / 时间段行 / 分隔线时说明本字段本来就没写值
+          const nxt = nf(lines[i + 1] || '').trim();
+          const usable = nxt && !isFieldLine(nxt) && !/^(?:19|20)\d{2}/.test(nxt) && !SEP_RE.test(lines[i + 1] || '');
+          v = usable ? nxt : '';
+        }
+        if (!v) continue;
+        return v.replace(/[,，.。]$/, '').trim();
       }
     }
     return '';
@@ -77,6 +87,13 @@
     pet: ['是否接受宠物', '接受宠物', '宠物'],
     expat: ['是否接受外派', '接受外派', '外派'],
   };
+
+  // 字段行判定（单一来源 = 别名表）：标签后允许跟少量尾巴，「技能特长和能力：」「证书证件：」也算字段行，
+  // 这样它们不会被当成上一条工作经历的「延续行」把正文吞掉。
+  const FIELD_KEYS = [...new Set(Object.values(FIELD_ALIASES).flat())];
+  const isFieldLine = (line) => FIELD_KEYS.some((k) => new RegExp('^' + k + '\\s*[^:：]{0,4}[:：]').test(line));
+  // 装饰性分隔线（———、====、*** 等）：后面的无标签段落是自我介绍，不再并进上一条经历
+  const SEP_RE = /^[-—=*_~﹌·•\s]{3,}$/;
 
   function cleanName(v) {
     return (v || '')
@@ -153,6 +170,54 @@
     return out;
   }
 
+  // 站点「证书证件」字段的真实选项（2026-09 从 mate.hejmeng.com 字典接口 hm_certificate 抓取，27 项）。
+  // 有了这份清单，就不用靠「谁包含谁」这种模糊命中——简历里写「育婴证/幼师证/高级早教师证」时
+  // 直接归一成站点选项名去精确匹配，避免落到别的证书上。
+  const CERT_OPTIONS = ['育婴师证', '母婴护理证', '催乳证', '产康证', '早教证', '小儿推拿证', '家庭管理师证', '老人护理证', '教师资格证书', '幼师资格证书', '营养师证', '驾驶证', '保育员证', '家政师证', '菲佣证', '收纳证', '护士证', '护工证', '康复师证', '社群健康助理员（陪诊师）', '保洁师', '长期照护师', '产后心理疏导师', '营养配餐师', '母乳喂养指导师', '月子膳食调理师'];
+  // 顺序 = 优先级：越具体的排前面（「营养配餐师」必须赢过「营养师证」，「幼儿」不能被「教师资格」抢）
+  const CERT_SYNONYMS = [
+    ['社群健康助理员（陪诊师）', /陪诊/],
+    ['营养配餐师', /配餐/],
+    ['母乳喂养指导师', /母乳喂养/],
+    ['月子膳食调理师', /月子餐|月子膳食|月子饮食/],
+    ['产后心理疏导师', /心理疏导|产后心理/],
+    ['长期照护师', /长期照护|长期护理/],
+    ['小儿推拿证', /推拿/],
+    ['育婴师证', /育婴|育儿/],
+    ['母婴护理证', /母婴|月嫂/],
+    ['催乳证', /催乳|通乳/],
+    ['产康证', /产康|产后康复|产后修复/],
+    ['早教证', /早教|蒙氏|早期教育/],
+    ['家庭管理师证', /家庭管理|家政管理|管家/],
+    ['老人护理证', /养老|老人护理|老年护理|照顾老人/],
+    ['教师资格证书', /教师资格/],
+    ['幼师资格证书', /幼师|幼教/],
+    ['营养师证', /营养/],
+    ['驾驶证', /驾驶证|驾照/],
+    ['保育员证', /保育/],
+    ['家政师证', /家政师|家政员证/],
+    ['菲佣证', /菲佣/],
+    ['收纳证', /收纳|整理/],
+    ['护士证', /护士/],
+    ['护工证', /护工|陪护/],
+    ['康复师证', /康复/],
+    ['保洁师', /保洁/],
+  ];
+
+  // 简历里的证书写法 → 站点选项名（只回站点真有的选项）
+  function certTargets(v) {
+    if (!v) return [];
+    const out = [];
+    for (let raw of v.split(/[,，、;；/]/)) {
+      raw = raw.replace(/[（(].*$/, '').trim();
+      if (!raw) continue;
+      for (const [label, re] of CERT_SYNONYMS) {
+        if (re.test(raw) && !out.includes(label)) { out.push(label); break; }
+      }
+    }
+    return out.filter((x) => CERT_OPTIONS.includes(x));
+  }
+
   const CN_MONTH = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
   const monthNum = (s) => (/^\d+$/.test(s) ? +s : CN_MONTH[s] || 0);
   const SPECIAL_MONTH = { 年底: '12', 年末: '12', 年尾: '12', 元旦: '01', 年头: '01' };
@@ -166,6 +231,29 @@
   const EXP_SINGLE_RE = /^\s*(?:[（(]?[①②③④⑤⑥⑦⑧⑨⑩\d]+[)）]|[\d]+[.、])?\s*[一-龥]{0,4}?((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(?:(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?|(年底|年末|元旦|年头))?\s*(?:起|至今|以来|整一年|整年|全年)?\s*(?:在|从事)?(.*)$/;
   // 行内终点：…带到2023年3月 / …做到2014年5月 / …到2024年9月份下户 / …做到2020年元旦
   const INLINE_END_RE = /[，,。；;、\s]*(?:带到|做到|直到|至|到)\s*((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(?:(年底|年末|年尾|元旦|年头)|(\d{1,2})\s*月?\s*份?)?/;
+
+  // 「一个新时段的开头」：2019年3月到/一/至/～2021年5月…（末尾接「至今/现在」也算）
+  const EXP_HEAD_RANGE_RE = /^(?:19|20)\d{2}\s*(?:[.年/](?![底末尾旦头]))*\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})?\s*月?\s*份?\s*[-_~至到一]+\s*(?:(?:19|20)\d{2}|至今|现在|到现在|迄今)/;
+
+  // 一条行里塞了多段经历（「…。2024年7月一2025年8月…，2025年10月一2026年8月…」）时先切开再逐段解析。
+  // 只在「句末标点」之后切开，或「逗号后紧跟一个完整时段」时切开，避免把正文里提到的年份误当新经历。
+  function splitExpLine(line) {
+    const out = [];
+    let start = 0;
+    for (let i = 1; i < line.length; i++) {
+      const prev = line[i - 1];
+      const strong = /[。！？；;\n]/.test(prev);
+      const weak = !strong && /[，,、]/.test(prev);
+      if (!strong && !weak) continue;
+      const rest = line.slice(i);
+      if (weak && !EXP_HEAD_RANGE_RE.test(rest)) continue;
+      if (!EXP_RE.test(rest) && !EXP_SINGLE_RE.test(rest)) continue;
+      out.push(line.slice(start, i));
+      start = i;
+    }
+    out.push(line.slice(start));
+    return out.filter((s) => s.trim());
+  }
 
   function parseHeight(v) {
     const m = v.match(/(\d+(?:\.\d+)?)/);
@@ -216,8 +304,9 @@
     };
     // 年龄清洗：「52岁135…黄小妍带小月龄」→「52岁」；日期型出生值（1968.10.26）保留原样
     const ageRaw = grab(lines, FIELD_ALIASES.age);
-    const am = ageRaw.match(/^\d{1,3}\s*岁/);
-    r.age = am ? am[0].replace(/\s/g, '') : ageRaw;
+    // 「年龄:，44岁」这种前面带标点、后面粘字的都要取到纯年龄；取不到就保留原值（可能写的是出生日期）
+    const am = ageRaw.match(/(\d{1,3})\s*岁/);
+    r.age = am ? am[1] + '岁' : ageRaw;
     // 「证件号码：4528…」是身份证不是证书，别当证书去勾选
     if (/^号[码]?\s*[:：]?\s*\d{6,}/.test(r.cert) || /^\d{6,}$/.test(r.cert)) r.cert = '';
     r.certs = certTokens(r.cert);
@@ -288,11 +377,7 @@
       else if (!/^[一-龥]{2,4}$/.test(r.name || '') || /家政员/.test(r.name)) r.name = '';
     }
 
-    const FIELD_KEYS = [...new Set(Object.values(FIELD_ALIASES).flat())];
-    const isFieldLine = (line) => FIELD_KEYS.some((k) => new RegExp('^' + k + '\\s*[:：]').test(line));
     const looksLikeExperience = (l) => EXP_RE.test(l) || EXP_SINGLE_RE.test(l);
-    // 装饰性分隔线（———、====、*** 等）：后面的无标签段落是自我介绍，不再并进上一条经历
-    const SEP_RE = /^[-—=*_~﹌·•\s]{3,}$/;
 
     // 「【自我介绍】」标签独占一行时，把后面的段落收进自我评价（遇到字段行/分隔线/经历行就停）
     const selfLabelIdx = lines.findIndex((l) => /^(自我介绍|自我评价|个人简介|自我简介)\s*[:：]?$/.test(nf(l)));
@@ -308,12 +393,15 @@
 
     const tailLines = []; // 最后一条分隔线之后、又不属于任何经历的文字（❤️ 结尾寄语等）
     let afterSep = false;
+    let afterField = false; // 上一行是「技能特长和能力：」这类字段标题 → 紧随的正文属于该字段，不是经历延续
     for (const rawLine of lines) {
       // 出生年份等非经历行不参与经历匹配
       if (/出生|毕业|身份证/.test(rawLine)) continue;
       if (SEP_RE.test(rawLine)) { afterSep = true; continue; }
       // 剥离行首「工作经历：」类标签（时间段与标签同在一行时，如「工作经历：2018年至2019年…」）
-      const line = rawLine.replace(/^(工作经历|工作经验|家政经历)\s*[:：]?[^0-9]{0,15}/, '');
+      const stripped = rawLine.replace(/^(工作经历|工作经验|家政经历)\s*[:：]?[^0-9]{0,15}/, '');
+      // 一行里可能塞了好几段经历，先按「新时段起点」切开，再逐段当独立经历处理
+      for (const line of splitExpLine(stripped)) {
       let startYear = '', startMonth = '', endYear = '', endMonth = '', body = '';
       let matched = false;
       const mm = line.match(EXP_RE);
@@ -332,11 +420,14 @@
       if (!matched) {
         const ms = line.match(EXP_SINGLE_RE);
         if (!ms || (ms[2] && monthNum(ms[2]) > 12)) {
+          // 字段标题行（含「技能特长和能力：」这种带尾巴的）以及它下面的正文，都不并进上一条经历
+          if (isFieldLine(line)) { afterField = true; continue; }
+          if (afterField) continue;
           // 分隔线之后的零散文字归自我评价；其余按延续行并进上一条经历
-          if (afterSep) tailLines.push(rawLine);
+          if (afterSep) tailLines.push(line);
           else {
             const last = r.experiences[r.experiences.length - 1];
-            if (last && !isFieldLine(line) && !isFieldLine(rawLine) && !/^\d{4}/.test(line)) last.body += ' ' + line;
+            if (last && !/^\d{4}/.test(line)) last.body += ' ' + line;
           }
           continue;
         }
@@ -351,12 +442,14 @@
         });
       }
       afterSep = false; // 分隔线后只要还有经历行，后面的文字仍算这条经历的延续
+      afterField = false;
       body = body.replace(/^[年，,、.\s]+/, '').trim();
       if (!body || /^[元块万千]/.test(body)) continue;
       const startTxt = startMonth ? `${startYear}-${startMonth}` : `${startYear}`;
       const endTxt = endYear ? (endMonth ? `${endYear}-${endMonth}` : `${endYear}`) : '';
       const period = endTxt ? `${startTxt}~${endTxt}` : startTxt;
       r.experiences.push({ startYear, startMonth, endYear, endMonth, period, body });
+      }
     }
 
     // 结尾寄语：手机号、电子简历链接这类噪音不进自我介绍
@@ -383,15 +476,16 @@
   }
 
   // 组装「自我评价/自我介绍」全文（体重、语言、口味等无独立字段的信息并入此处）
+  // 只写客户想知道的信息：年龄、籍贯（来自哪里）不写——它们要么系统按身份证自动解析，
+  // 要么属于隐私，写进对外的自我介绍只是噪音。
   function buildSelfIntro(r) {
     const parts = [];
     const basics = [];
     if (r.gender) basics.push(r.gender);
     if (r.birth) basics.push(r.birth.replace(/^(\d{4}).*$/, '$1年') + '出生');
-    if (r.age) basics.push(r.age + '岁');
-    if (r.nativePlace) basics.push(r.nativePlace + '人');
-    if (r.nation && r.nation !== '汉') basics.push(r.nation + '族');
-    if (r.education) basics.push(r.education + '学历');
+    // 「壮族」+「族」会变成「壮族族」，「初中学历」+「学历」会变成「初中学历学历」，已带后缀就不再补
+    if (r.nation && r.nation !== '汉') basics.push(/族$/.test(r.nation) ? r.nation : r.nation + '族');
+    if (r.education) basics.push(/学历$/.test(r.education) ? r.education : r.education + '学历');
     if (basics.length) parts.push(basics.join('，') + '。');
     if (r.weight) parts.push(`体重 ${r.weight}。`);
     if (r.language) parts.push(`语言：${r.language}。`);
@@ -399,7 +493,7 @@
     if (r.expYears) parts.push(`家政工作经验 ${r.expYears}。`);
     if (r.eduSkill) parts.push(`早教技能：${r.eduSkill}。`);
     if (r.cert) parts.push(`技能证书：${r.cert}。`);
-    if (r.other) parts.push(`其它：${r.other}。`);
+    if (r.other) parts.push(`技能特长：${r.other}。`);
     if (r.custEval) parts.push(`客户评价：${r.custEval}。`);
     if (r.selfEval) parts.push(`自我评价：${r.selfEval}。`);
     return parts.join('\n');
@@ -501,18 +595,48 @@
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   }
 
-  // 命中就点选，返回命中的选项文字（供调用方去重：同一选项点两次会被多选反选掉）
-  function clickOption(dropdown, text) {
-    if (!dropdown) return '';
+  // 找「这个字段自己的」下拉。Element 打开菜单时会把 .el-select-dropdown 挂到 body（popper-append-to-body），
+  // 所以先看本字段容器里有没有，再退回「文档里最后打开的那个可见下拉」。
+  function findDropdown(item) {
+    const scope = item.querySelector('.el-select') || item;
+    const inner = [...scope.querySelectorAll('.el-select-dropdown')].filter((d) => d.querySelectorAll('li').length);
+    if (inner.length) return inner[inner.length - 1];
+    const pops = [...document.querySelectorAll('.el-select-dropdown')].filter((d) => d.offsetWidth > 0);
+    return pops[pops.length - 1] || null;
+  }
+
+  // 打开 el-select：正常点 input 就能开；有些版本只认完整鼠标序列，开不出来就补一遍
+  async function openSelect(item, inp) {
+    const root = item.querySelector('.el-select') || inp;
+    const fire = (el, type) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+    inp.click();
+    await sleep(350);
+    if (findDropdown(item)) return true;
+    for (const type of ['mousedown', 'mouseup', 'click']) fire(inp, type);
+    fire(root, 'mousedown'); fire(root, 'mouseup');
+    await sleep(350);
+    return !!findDropdown(item);
+  }
+
+  const optText = (el) => (el && el.textContent ? el.textContent.replace(/\s/g, '') : '');
+
+  // 候选文字 → 下拉里的选项（不点击）：先精确匹配，再退化成互相包含
+  function findOption(dropdown, text) {
+    if (!dropdown) return null;
     const norm = (s) => (s || '').replace(/\s/g, '');
     const items = [...dropdown.querySelectorAll('li')].filter((li) => !li.classList.contains('is-disabled'));
-    let li = items.find((i) => norm(i.textContent) === norm(text));
-    if (!li) li = items.find((i) => norm(i.textContent).includes(norm(text)) || norm(text).includes(norm(i.textContent)));
+    return items.find((i) => norm(i.textContent) === norm(text))
+      || items.find((i) => norm(i.textContent).includes(norm(text)) || norm(text).includes(norm(i.textContent)))
+      || null;
+  }
+
+  // 点选一个选项（调用方负责去重：多选里同一个选项点第二次等于取消勾选）
+  function clickOption(li) {
     if (!li) return '';
     for (const type of ['mousedown', 'mouseup', 'click']) {
       li.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
     }
-    return norm(li.textContent);
+    return optText(li);
   }
 
   // 打开指定 label 的下拉并依次点选 values（单选取第一个；全部未命中时回读真实选项供校准）
@@ -524,19 +648,22 @@
     if (!inp || inp.disabled) return false;
     closeAllDropdowns();
     await sleep(200);
-    inp.click();
-    await sleep(400);
-    const pops = [...document.querySelectorAll('.el-select-dropdown')].filter((d) => d.offsetWidth > 0);
-    const dd = pops[pops.length - 1];
+    if (!(await openSelect(item, inp))) return false;
+    const dd = findDropdown(item);
     if (!dd) return false;
     let hit = 0;
     const clicked = new Set();
     for (const v of values) {
-      const key = clickOption(dd, v);
-      // 多候选可能命中同一个选项（如「高级早教师证」「早教师证」「早教」都指向「早教证」），只点一次
-      if (key && !clicked.has(key)) { clicked.add(key); hit++; }
+      // 多候选可能命中同一个选项（「育婴师证」「育婴证」「育婴」都指向「育婴师证」）：
+      // 同一个选项只能点一次——多选里点第二次会把刚勾上的取消掉，这正是「证书证件没选上」的原因
+      const li = findOption(dd, v);
+      const key = optText(li);
+      if (key && !clicked.has(key)) { clicked.add(key); clickOption(li); hit++; }
       await sleep(250);
     }
+    // 回读已选（多选是 tag，单选是输入框里的文字），写进日志，方便一眼确认到底选上没有
+    const picked = [...item.querySelectorAll('.el-tag')].map((t) => t.textContent.trim()).filter(Boolean);
+    if (hit && log) log(`✅ ${labelText} 已在表单选中：${picked.length ? picked.join('、') : '(见输入框)'}`);
     if (!hit && log) {
       const opts = [...dd.querySelectorAll('li')].map((li) => li.textContent.replace(/\s/g, '')).filter(Boolean).slice(0, 40);
       try {
@@ -626,9 +753,10 @@
     const jobVals = parsed.jobType && parsed.jobType.length ? parsed.jobType : (job ? [job] : []);
     await ok2('主要工作', [...jobVals].reverse());
 
-    // 证书：站点字段叫「证书证件」（下拉多选），简历写法和选项名经常对不上，逐个候选试；
-    // 万一站点改成勾选框也能勾（pickCheckbox）。两个都没命中就把真实选项记进面板日志和 __hmrf.selectOptions
-    const certs = parsed.certs && parsed.certs.length ? parsed.certs : [];
+    // 证书：站点字段叫「证书证件」（下拉多选）。先用同义词表把简历写法归一成站点真实选项名（精确命中），
+    // 再退回原来的模糊候选；万一站点改成勾选框也能勾（pickCheckbox）。
+    // 两个都没命中就把真实选项记进面板日志和 __hmrf.selectOptions
+    const certs = [...new Set([...certTargets(parsed.cert), ...(parsed.certs || [])])];
     if (certs.length) {
       const certLabels = ['证书证件', '证书', '技能证书', '持有证书', '证件'];
       let done = false;
