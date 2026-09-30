@@ -187,6 +187,10 @@ eq('证书同义词：多个证书', P.certTargets('教师资格证、保育证'
 eq('证书同义词：营养配餐师不被营养师抢', P.certTargets('营养配餐师'), ['营养配餐师']);
 eq('证书同义词：早教师证→早教证', P.certTargets('高级早教师证'), ['早教证']);
 eq('证书同义词：无关写法不硬套', P.certTargets('九项体检报告合格'), []);
+eq('证书同义词：空格分隔的多证书', P.certTargets('育婴师证 催乳师证 小儿推拿证'), ['育婴师证', '催乳证', '小儿推拿证']);
+eq('证书同义词：加号分隔的多证书', P.certTargets('月嫂证+催乳证+产康证'), ['母婴护理证', '催乳证', '产康证']);
+eq('证书同义词：和字分隔的多证书', P.certTargets('育婴证和早教证'), ['育婴师证', '早教证']);
+eq('证书同义词：无证书', P.certTargets('暂无证书'), ['无']);
 
 console.log(`✓ 格式用例 ${pass} 通过${fails.length ? `，${fails.length} 失败` : ''}`);
 for (const f of fails) console.log('  ✗ ' + f);
