@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.5.6
+// @version      0.5.7
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -13,7 +13,7 @@
   'use strict';
 
   // 面板上显示的版本号：必须和文件头 @version 一致（test/format-cases.js 会断言，防止对不上）
-  const VERSION = '0.5.6';
+  const VERSION = '0.5.7';
 
   /* ==================== 简历解析器（纯规则，可单测） ==================== */
 
@@ -73,7 +73,7 @@
     expYears: ['工作经验', '工作经历年限', '从业年限', '工龄', '从业时间'],
     eduSkill: ['早教技能'],
     custEval: ['客户评价', '职业评价'],
-    selfEval: ['自我评价', '自我介绍', '个人简介', '自我简介', '性格特点', '本人性格'],
+    selfEval: ['自我评价', '自我介绍', '个人简介', '自我简介', '性格特点', '本人性格', '性格爱好'],
     cert: ['技能证书', '证书种类', '证书名称', '专业证书', '相关证书', '获得证书', '已有证书', '持有证书', '持有证件', '所持证件', '技能证件', '资格证书', '证书', '证件'],
     other: ['专业特长', '其它', '其他', '特长专长', '技能特长'],
     workExpIntro: ['工作经历', '工作经验'],
@@ -86,12 +86,18 @@
     drive: ['会不会开车/电动车', '会不会开车', '会开车', '开车'],
     pet: ['是否接受宠物', '接受宠物', '宠物'],
     expat: ['是否接受外派', '接受外派', '外派'],
+    // 附在简历末尾的补充说明：只当段落边界用（别让它并进上一条工作经历）
+    remark: ['附语', '备注', '补充说明', '说明'],
   };
 
   // 字段行判定（单一来源 = 别名表）：标签后允许跟少量尾巴，「技能特长和能力：」「证书证件：」也算字段行，
   // 这样它们不会被当成上一条工作经历的「延续行」把正文吞掉。
   const FIELD_KEYS = [...new Set(Object.values(FIELD_ALIASES).flat())];
   const isFieldLine = (line) => FIELD_KEYS.some((k) => new RegExp('^' + k + '\\s*[^:：]{0,4}[:：]').test(line));
+  // 「技能特长和能力：」这种只写了标签、值在下一行的字段行（这时下一行属于该字段，不是经历正文）
+  const isHeadingOnlyField = (line) => isFieldLine(line) && /[:：]\s*$/.test(nf(line));
+  // 经历段落标题（它后面跟的是经历正文，不是字段值）
+  const isExpSectionLabel = (line) => /^(工作经历|工作经验|家政经历)\s*[:：]?\s*(\d+\s*年)?$/.test(nf(line));
   // 装饰性分隔线（———、====、*** 等）：后面的无标签段落是自我介绍，不再并进上一条经历
   const SEP_RE = /^[-—=*_~﹌·•\s]{3,}$/;
 
@@ -152,6 +158,8 @@
   function certTokens(v) {
     if (!v) return [];
     const out = [];
+    // 体检类项目不是证书（健康证/乙肝两对半…），而且「健康」这种短词会误命中「社群健康助理员（陪诊师）」
+    const NOT_CERT = /体检|健康证|健康查体|乙肝|两对半|肝功能|胸透|艾滋病|梅毒|幽门|核酸|疫苗|化验|报告/;
     const push = (s) => {
       const t = (s || '').trim();
       if (t.length < 2 || t.length > 12 || /^号[码:]/.test(t) || /^\d+$/.test(t)) return;
@@ -160,6 +168,7 @@
     for (let raw of v.split(/[,，、;；/]/)) {
       raw = raw.replace(/[（(].*$/, '').trim();
       if (!raw || raw.length > 14) continue;
+      if (NOT_CERT.test(raw)) continue;
       push(raw);
       let t = raw.replace(/^(国家|高级|中级|初级|职业|专业|正规|官方)/, '');
       push(t);
@@ -261,7 +270,7 @@
   const looksLikeExperience = (l) => EXP_RE.test(l) || EXP_SINGLE_RE.test(l);
 
   // 「自我评价/自我介绍」的标签（单一来源：别名表 + 常见变体）
-  const SELF_LABEL_RE = /^(自我评价|自我介绍|自我简介|个人简介|个人评价|自我描述|自我评鉴|自我介绍及评价|本人评价|性格特点|本人性格)\s*[:：]\s*(.*)$/;
+  const SELF_LABEL_RE = /^(自我评价|自我介绍|自我简介|个人简介|个人评价|自我描述|自我评鉴|自我介绍及评价|本人评价|性格特点|本人性格|性格爱好)\s*[:：]\s*(.*)$/;
   // 行级去重（同一段被两种排版都收进来时只留一份）
   function dedupeLines(arr) {
     const seen = new Set();
@@ -421,12 +430,33 @@
     const tailLines = []; // 最后一条分隔线之后、又不属于任何经历的文字（❤️ 结尾寄语等）
     let afterSep = false;
     let afterField = false; // 上一行是「技能特长和能力：」这类字段标题 → 紧随的正文属于该字段，不是经历延续
+    // 还没归属的正文行。正常排版里它是上一条经历的延续；
+    // 「描述在前、时间在后」的排版（番禺…带4个月宝宝。⏎2020.02-2021.06）里它属于下一条经历。
+    let pending = []; // { text, tail }：tail=分隔线之后的零散文字（属于结尾寄语，不是经历正文）
+    const claimPending = () => { const t = pending.map((x) => x.text).join(' ').trim(); pending = []; return t; };
+    const flushPending = () => {
+      if (!pending.length) return;
+      const items = pending;
+      pending = [];
+      const last = r.experiences[r.experiences.length - 1];
+      for (const it of items) {
+        if (!it.text) continue;
+        if (it.tail) tailLines.push(it.text);
+        else if (last) last.body = (last.body ? last.body + ' ' : '') + it.text;
+      }
+    };
     for (const rawLine of lines) {
       // 出生年份等非经历行不参与经历匹配
       if (/出生|毕业|身份证/.test(rawLine)) continue;
-      if (SEP_RE.test(rawLine)) { afterSep = true; continue; }
+      if (SEP_RE.test(rawLine)) { flushPending(); afterSep = true; continue; }
       // 剥离行首「工作经历：」类标签（时间段与标签同在一行时，如「工作经历：2018年至2019年…」）
       const stripped = rawLine.replace(/^(工作经历|工作经验|家政经历)\s*[:：]?[^0-9]{0,15}/, '');
+      // 「工作经历:3年」这种是工龄不是经历段落：整行是字段行、剥掉标签后又不像经历 → 当边界
+      if (isFieldLine(rawLine) && !looksLikeExperience(stripped)) {
+        flushPending();
+        afterField = isHeadingOnlyField(rawLine) && !isExpSectionLabel(rawLine);
+        continue;
+      }
       // 一行里可能塞了好几段经历，先按「新时段起点」切开，再逐段当独立经历处理
       for (const line of splitExpLine(stripped)) {
       let startYear = '', startMonth = '', endYear = '', endMonth = '', body = '';
@@ -450,14 +480,10 @@
         const ms = line.match(EXP_SINGLE_RE);
         if (!ms || (ms[2] && monthNum(ms[2]) > 12)) {
           // 字段标题行（含「技能特长和能力：」这种带尾巴的）以及它下面的正文，都不并进上一条经历
-          if (isFieldLine(line)) { afterField = true; continue; }
+          if (isFieldLine(line)) { flushPending(); afterField = isHeadingOnlyField(line) && !isExpSectionLabel(line); continue; }
           if (afterField) continue;
-          // 分隔线之后的零散文字归自我评价；其余按延续行并进上一条经历
-          if (afterSep) tailLines.push(line);
-          else {
-            const last = r.experiences[r.experiences.length - 1];
-            if (last && !/^\d{4}/.test(line)) last.body += ' ' + line;
-          }
+          // 先攒着：下一条经历如果是「只有时间、没有描述」，这些文字就是它的正文；否则算上一条经历的延续
+          pending.push({ text: line, tail: afterSep });
           continue;
         }
         matched = true;
@@ -474,6 +500,9 @@
       afterSep = false; // 分隔线后只要还有经历行，后面的文字仍算这条经历的延续
       afterField = false;
       body = body.replace(/^[年，,、.\s]+/, '').trim();
+      // 「描述在前、时间在后」：这一行只有时间，正文在上一行（pending 里）
+      if (!body && pending.length) { body = claimPending(); }
+      else flushPending();
       if (!body || /^[元块万千]/.test(body)) continue;
       const startTxt = startMonth ? `${startYear}-${startMonth}` : `${startYear}`;
       const endTxt = endYear ? (endMonth ? `${endYear}-${endMonth}` : `${endYear}`) : '';
@@ -481,6 +510,7 @@
       r.experiences.push({ startYear, startMonth, endYear, endMonth, period, body, ongoing });
       }
     }
+    flushPending(); // 末尾还没归属的文字：有经历就并进最后一条，否则按分隔线后的寄语处理
 
     // 结尾寄语：手机号、电子简历链接这类噪音不进自我介绍
     const tail = tailLines
@@ -511,7 +541,7 @@
   //     重复塞进自我介绍只是噪音，也正因为这样才出现「自我评价里混进其他内容」）；
   // ② 简历里完全没有自我评价 → 才用兜底组装，而且只拼**站点没有独立字段**的信息：
   //    体重、口味、早教技能、技能特长、客户评价。
-  const withPeriod = (s) => (/[。！？!?…；;]$/.test(s) ? s : s + '。');
+  const withPeriod = (s) => (!s ? '' : (/[。！？!?…；;]$/.test(s) ? s : s + '。'));
 
   function buildSelfIntro(r) {
     if (r.selfEval) return withPeriod(r.selfEval);
