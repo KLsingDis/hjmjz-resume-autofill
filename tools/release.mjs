@@ -124,7 +124,7 @@ if (DRY) {
 
 // ---------- 6. 提交 + 推送 ----------
 console.log('');
-git(['add', ...touched], { stdio: 'inherit' });
+execFileSync('git', ['add', ...touched], { cwd: ROOT, stdio: 'inherit' });
 execFileSync('git', ['commit', '-m', message], { cwd: ROOT, stdio: 'inherit' });
 const sha = git(['rev-parse', '--short', 'HEAD']);
 
