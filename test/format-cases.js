@@ -1,6 +1,8 @@
-// 格式用例断言（时间格式扩展 + 姓名/电话兜底 + 语言/工种映射 + P1 展示字段解析）：
-// 纯逻辑用例，比快照更容易定位问题。用法：node test/format-cases.js
-const { loadParser } = require('./lib/parser');
+// 格式用例断言（时间格式扩展 + 姓名/电话兜底 + 语言/工种映射 + P1 展示字段解析 + 内置示例）：
+// 纯逻辑用例，比快照更容易定位问题，也是没有 fixtures 的机器上唯一能跑的门禁。
+// 用法：node test/format-cases.js
+const fs = require('fs');
+const { loadParser, SCRIPT } = require('./lib/parser');
 
 const P = loadParser();
 
@@ -306,6 +308,21 @@ const rSplit = P.parseResume(SPLIT_LABEL);
 eq('标签被折行（学⏎历:初中）也能取到学历', rSplit.education, '初中');
 eq('值末尾多一个冒号不影响取值', rSplit.taste, '粵菜，清淡家常菜，煲汤');
 eq('附语落到 remark 字段', rSplit.remark, '本人是番禺本地人，擅长育儿育婴，煮饭，家务卫生收纳');
+
+// ---------- 面板内置的 3 份示例简历（一键载入演示用）不得回归 ----------
+const srcText = fs.readFileSync(SCRIPT, 'utf8');
+const sIdx = srcText.indexOf('const SAMPLES = {');
+const eIdx = srcText.indexOf('};', sIdx);
+const SAMPLES = eval('(function(){' + srcText.slice(sIdx, eIdx + 2) + '\nreturn SAMPLES;})()');
+const [exA, exB, exC] = Object.values(SAMPLES);
+const rA = P.parseResume(exA), rB = P.parseResume(exB), rC = P.parseResume(exC);
+eq('示例1：姓名', rA.name, '示例甲');
+eq('示例1：经历 4 条', rA.experiences.length, 4);
+eq('示例2：姓名', rB.name, '示例乙');
+eq('示例2：经历 3 条', rB.experiences.length, 3);
+eq('示例3：姓名', rC.name, '示例丙');
+eq('示例3：经历 ≥4 条', rC.experiences.length >= 4, true);
+eq('示例1：自我介绍不掺年龄/学位', /岁|学历/.test(P.buildSelfIntro(rA)), false);
 
 console.log(`✓ 格式用例 ${pass} 通过${fails.length ? `，${fails.length} 失败` : ''}`);
 for (const f of fails) console.log('  ✗ ' + f);
