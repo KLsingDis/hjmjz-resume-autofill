@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.5.7
+// @version      0.5.8
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -13,7 +13,7 @@
   'use strict';
 
   // 面板上显示的版本号：必须和文件头 @version 一致（test/format-cases.js 会断言，防止对不上）
-  const VERSION = '0.5.7';
+  const VERSION = '0.5.8';
 
   /* ==================== 简历解析器（纯规则，可单测） ==================== */
 
@@ -30,8 +30,12 @@
       .replace(/[～]/g, '~');
   }
 
-  // 只剩标点的取值 = 这行其实是标题（「工作经历：」「技能特长和能力：」），值不在这行
-  const isHeadingOnly = (v) => !v || /^[::：,，.。、;；]+$/.test(v) || /[:：]$/.test(v);
+  // 只剩标点的取值 = 这行其实是标题（「工作经历：」「技能特长和能力：」），值不在这行。
+  // 注意：「饭菜口味:粵菜，清淡家常菜，煲汤:」这种值本身以冒号结尾的不能误判成标题，
+  // 所以「以冒号结尾」只有在没有逗号顿号分隔、且很短时才算标题残尾。
+  const isHeadingOnly = (v) => !v
+    || /^[::：,，.。、;；]+$/.test(v)
+    || (/[:：]$/.test(v) && !/[,，、;；]/.test(v) && v.length <= 6);
 
   function grab(lines, keys) {
     // 长键优先：「想找工作类型」必须赢过它的前缀「想找工作」，否则取值会带上「类型（住家、白班…）」这段尾巴
@@ -41,16 +45,18 @@
       for (const k of sortedKeys) {
         const m = l.match(new RegExp('^' + k + '\\s*[:]?\\s*(.*)$'));
         if (!m) continue;
-        let v = (m[1] || '').replace(/[,，.。]$/, '').trim();
-        if (isHeadingOnly(v)) {
+        // 用「原始取值」判断是不是标题（不能先剪掉尾冒号，否则「和能力:」会被当成正文）
+        const rawv = (m[1] || '').trim();
+        let v = '';
+        if (isHeadingOnly(rawv)) {
           // 标签独占一行（「技能特长和能力：」这种带尾巴的标题也算）→ 值在下一行；
           // 下一行是字段行 / 时间段行 / 分隔线时说明本字段本来就没写值
           const nxt = nf(lines[i + 1] || '').trim();
           const usable = nxt && !isFieldLine(nxt) && !/^(?:19|20)\d{2}/.test(nxt) && !SEP_RE.test(lines[i + 1] || '');
           v = usable ? nxt : '';
-        }
+        } else v = rawv;
         if (!v) continue;
-        return v.replace(/[,，.。]$/, '').trim();
+        return v.replace(/[,，.。:：]$/, '').trim();
       }
     }
     return '';
@@ -316,9 +322,16 @@
   function parseResume(raw) {
     const text = normalizeText(raw);
     // 去掉行首的【】标题括号，如「【自我评价】：xxx」→「自我评价：xxx」
-    const lines = text.split(/\r?\n/)
+    const rawLines = text.split(/\r?\n/)
       .map((s) => s.trim().replace(/^【(.+?)】\s*[:：]?/, '$1：'))
       .filter(Boolean);
+    // 手机输入常把字段名折断（「学」⏎「历:初中」）：只有拼起来正好是一个字段标签行时才合并
+    const lines = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const cur = rawLines[i], next = rawLines[i + 1];
+      if (next && cur.length <= 2 && /^[一-龥]+$/.test(cur) && isFieldLine(cur + next)) { lines.push(cur + next); i++; }
+      else lines.push(cur);
+    }
 
     const r = {
       name: cleanName(grab(lines, FIELD_ALIASES.name)),
@@ -350,6 +363,7 @@
       drive: grab(lines, FIELD_ALIASES.drive),
       pet: grab(lines, FIELD_ALIASES.pet),
       expat: grab(lines, FIELD_ALIASES.expat),
+      remark: grab(lines, FIELD_ALIASES.remark),
       experiences: [],
     };
     // 年龄清洗：「52岁135…黄小妍带小月龄」→「52岁」；日期型出生值（1968.10.26）保留原样
@@ -903,6 +917,7 @@
     if (parsed.drive) extras.push('开车/电动车：' + parsed.drive);
     if (parsed.pet) extras.push('接受宠物：' + parsed.pet);
     if (parsed.expat) extras.push('接受外派：' + parsed.expat);
+    if (parsed.remark) extras.push('附语：' + parsed.remark);
     if (extras.length) log('ℹ️ 附加信息（仅展示，未填入）：' + extras.join('；'));
 
     if (parsed.experiences.length) {

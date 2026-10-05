@@ -295,6 +295,18 @@ eq('性格爱好当自我评价用', rRev.selfEval, '性格开朗、有责任心
 eq('证书：体检类词不当证书候选', P.certTokens('健康证').length, 0);
 eq('证书：体检类词不占证书位', P.certTargets('高级育婴师证，健康证，乙肝两对半，高级营养师证'), ['育婴师证', '营养师证']);
 
+// 同一封简历里还暴露的三处：标签被折行、值末尾多一个冒号、附语没归位
+const SPLIT_LABEL = `姓名：冯十六
+学
+历:初中
+身高:160
+饭菜口味:粵菜，清淡家常菜，煲汤:
+附语:本人是番禺本地人，擅长育儿育婴，煮饭，家务卫生收纳。`;
+const rSplit = P.parseResume(SPLIT_LABEL);
+eq('标签被折行（学⏎历:初中）也能取到学历', rSplit.education, '初中');
+eq('值末尾多一个冒号不影响取值', rSplit.taste, '粵菜，清淡家常菜，煲汤');
+eq('附语落到 remark 字段', rSplit.remark, '本人是番禺本地人，擅长育儿育婴，煮饭，家务卫生收纳');
+
 console.log(`✓ 格式用例 ${pass} 通过${fails.length ? `，${fails.length} 失败` : ''}`);
 for (const f of fails) console.log('  ✗ ' + f);
 if (fails.length) process.exitCode = 1;
