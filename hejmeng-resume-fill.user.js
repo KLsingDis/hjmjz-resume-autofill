@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.5.5
+// @version      0.5.6
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -13,7 +13,7 @@
   'use strict';
 
   // 面板上显示的版本号：必须和文件头 @version 一致（test/format-cases.js 会断言，防止对不上）
-  const VERSION = '0.5.5';
+  const VERSION = '0.5.6';
 
   /* ==================== 简历解析器（纯规则，可单测） ==================== */
 
@@ -258,6 +258,44 @@
     return out.filter((s) => s.trim());
   }
 
+  const looksLikeExperience = (l) => EXP_RE.test(l) || EXP_SINGLE_RE.test(l);
+
+  // 「自我评价/自我介绍」的标签（单一来源：别名表 + 常见变体）
+  const SELF_LABEL_RE = /^(自我评价|自我介绍|自我简介|个人简介|个人评价|自我描述|自我评鉴|自我介绍及评价|本人评价|性格特点|本人性格)\s*[:：]\s*(.*)$/;
+  // 行级去重（同一段被两种排版都收进来时只留一份）
+  function dedupeLines(arr) {
+    const seen = new Set();
+    const out = [];
+    for (const l of arr) {
+      const k = l.replace(/\s/g, '');
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(l);
+    }
+    return out;
+  }
+
+  // 自我评价：优先取简历里「自我评价 / 自我介绍 / 个人简介…」标签后面的原文。
+  // 两种排版都支持：① 标签后同一行；② 标签独占一行、正文在后面段落（遇到下一个字段行/分隔线/经历行就停）。
+  function extractSelfEval(lines) {
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      const m = nf(lines[i]).match(SELF_LABEL_RE);
+      if (!m) continue;
+      const inline = (m[2] || '').trim();
+      if (inline) out.push(inline);
+      // 同一行写了开头、后面还有续写的，继续往下收，直到下一个字段/分隔线/经历行
+      for (let j = i + 1; j < lines.length; j++) {
+        const l = lines[j];
+        if (isFieldLine(l) || SEP_RE.test(l) || looksLikeExperience(l)) break;
+        out.push(l.trim());
+      }
+    }
+    const text = dedupeLines(out).join('\n');
+    // 「自我评价：无」这种占位写法不算内容，交给兜底组装
+    return /^(无|暂无|没有|略|略过|无内容)[。.、]?$/.test(text.trim()) ? '' : text;
+  }
+
   function parseHeight(v) {
     const m = v.match(/(\d+(?:\.\d+)?)/);
     if (!m) return '';
@@ -290,7 +328,7 @@
       expYears: grab(lines, FIELD_ALIASES.expYears),
       eduSkill: grab(lines, FIELD_ALIASES.eduSkill),
       custEval: grab(lines, FIELD_ALIASES.custEval),
-      selfEval: grab(lines, FIELD_ALIASES.selfEval),
+      selfEval: extractSelfEval(lines),
       cert: grab(lines, FIELD_ALIASES.cert),
       other: grab(lines, FIELD_ALIASES.other),
       workExpIntro: grab(lines, FIELD_ALIASES.workExpIntro),
@@ -380,20 +418,6 @@
       else if (!/^[一-龥]{2,4}$/.test(r.name || '') || /家政员/.test(r.name)) r.name = '';
     }
 
-    const looksLikeExperience = (l) => EXP_RE.test(l) || EXP_SINGLE_RE.test(l);
-
-    // 「【自我介绍】」标签独占一行时，把后面的段落收进自我评价（遇到字段行/分隔线/经历行就停）
-    const selfLabelIdx = lines.findIndex((l) => /^(自我介绍|自我评价|个人简介|自我简介)\s*[:：]?$/.test(nf(l)));
-    if (selfLabelIdx >= 0) {
-      const buf = [];
-      for (let i = selfLabelIdx + 1; i < lines.length; i++) {
-        const l = lines[i];
-        if (isFieldLine(l) || SEP_RE.test(l) || looksLikeExperience(l)) break;
-        buf.push(l);
-      }
-      if (buf.length) r.selfEval = [r.selfEval, buf.join('\n')].filter(Boolean).join('\n');
-    }
-
     const tailLines = []; // 最后一条分隔线之后、又不属于任何经历的文字（❤️ 结尾寄语等）
     let afterSep = false;
     let afterField = false; // 上一行是「技能特长和能力：」这类字段标题 → 紧随的正文属于该字段，不是经历延续
@@ -481,28 +505,24 @@
     return found;
   }
 
-  // 组装「自我评价/自我介绍」全文（体重、语言、口味等无独立字段的信息并入此处）
-  // 只写客户想知道的信息：年龄、籍贯（来自哪里）不写——它们要么系统按身份证自动解析，
-  // 要么属于隐私，写进对外的自我介绍只是噪音。
+  // 「自我评价」框（站点 orderRemark）填什么：
+  // ① 简历里写了「自我评价/自我介绍/个人简介…」→ 就填这段**原文**，不再往里堆别的字段
+  //    （客户看到的就是阿姨自己说的话；性别/民族/学历/年龄/籍贯/语言/证书/家庭情况站点都有独立字段，
+  //     重复塞进自我介绍只是噪音，也正因为这样才出现「自我评价里混进其他内容」）；
+  // ② 简历里完全没有自我评价 → 才用兜底组装，而且只拼**站点没有独立字段**的信息：
+  //    体重、口味、早教技能、技能特长、客户评价。
+  const withPeriod = (s) => (/[。！？!?…；;]$/.test(s) ? s : s + '。');
+
   function buildSelfIntro(r) {
+    if (r.selfEval) return withPeriod(r.selfEval);
     const parts = [];
-    const basics = [];
-    if (r.gender) basics.push(r.gender);
-    if (r.birth) basics.push(r.birth.replace(/^(\d{4}).*$/, '$1年') + '出生');
-    // 「壮族」+「族」会变成「壮族族」，「初中学历」+「学历」会变成「初中学历学历」，已带后缀就不再补
-    if (r.nation && r.nation !== '汉') basics.push(/族$/.test(r.nation) ? r.nation : r.nation + '族');
-    if (r.education) basics.push(/学历$/.test(r.education) ? r.education : r.education + '学历');
-    if (basics.length) parts.push(basics.join('，') + '。');
-    if (r.weight) parts.push(`体重 ${r.weight}。`);
-    if (r.language) parts.push(`语言：${r.language}。`);
-    if (r.taste) parts.push(`做菜口味：${r.taste}。`);
-    if (r.expYears) parts.push(`家政工作经验 ${r.expYears}。`);
-    if (r.eduSkill) parts.push(`早教技能：${r.eduSkill}。`);
-    if (r.cert) parts.push(`技能证书：${r.cert}。`);
-    if (r.other) parts.push(`技能特长：${r.other}。`);
-    if (r.custEval) parts.push(`客户评价：${r.custEval}。`);
-    if (r.selfEval) parts.push(`自我评价：${r.selfEval}。`);
-    return parts.join('\n');
+    if (r.weight) parts.push(`体重 ${r.weight}`);
+    if (r.taste) parts.push(`做菜口味：${r.taste}`);
+    if (r.expYears) parts.push(`家政工作经验 ${r.expYears}`);
+    if (r.eduSkill) parts.push(`早教技能：${r.eduSkill}`);
+    if (r.other) parts.push(`技能特长：${r.other}`);
+    if (r.custEval) parts.push(`客户评价：${r.custEval}`);
+    return withPeriod(parts.join('\n'));
   }
 
   /* ---------- 工作经历的时间段 → 站点日期控件需要的 [起, 止] ---------- */
@@ -827,11 +847,21 @@
           setNativeValue(ta, intro);
           ta.style.outline = '2px solid #67c23a';
           setTimeout(() => (ta.style.outline = ''), 1500);
-          log('✅ 自我评价（自动组装自我介绍）');
+          log(parsed.selfEval ? '✅ 自我评价（简历原文）' : '✅ 自我评价（简历没写，按体重/口味/客户评价等兜底组装）');
         } else log('⏭️ 自我评价：未找到输入框');
       } else log('⏭️ 自我评价：字段不存在');
     } else {
       log('⏭️ 自我评价：未解析到可用内容');
+    }
+    // 简历里有、但站点没有独立字段的自我评价之外的描述：说清楚没填，别让人以为是漏了
+    if (parsed.selfEval) {
+      const loose = [];
+      if (parsed.weight) loose.push('体重：' + parsed.weight);
+      if (parsed.taste) loose.push('口味：' + parsed.taste);
+      if (parsed.eduSkill) loose.push('早教技能：' + parsed.eduSkill);
+      if (parsed.other) loose.push('技能特长：' + parsed.other);
+      if (parsed.custEval) loose.push('客户评价：' + parsed.custEval);
+      if (loose.length) log('ℹ️ 以下内容站点没有独立字段，已按你的要求不塞进自我评价（需要时手动补）：' + loose.join('；'));
     }
 
     // 附加信息：解析出来供参考（可复制），不注入阿姨展示页

@@ -211,6 +211,61 @@ const nowEnd = new Date();
 const nowMonth = String(nowEnd.getFullYear()) + '-' + String(nowEnd.getMonth() + 1).padStart(2, '0');
 eq('至今的经历填到本月', P.expRange(ONGOING.experiences[1], null)[1].slice(0, 7), nowMonth);
 
+// ---------- v0.5.6：自我评价 = 简历里「自我评价/自我介绍」后面的原文 ----------
+// 站点有独立字段的（性别/民族/学历/年龄/籍贯/语言/证书/家庭情况）不再重复塞进自我评价
+const SELF_EXACT = `姓名：钱八妹
+性别：女
+年龄：44岁
+民族：壮族
+学历：初中
+语言：粤语，普通话
+体重：110斤
+证书：育婴证
+客户评价：做事细心
+自我评价：本人老实本份，工作认真负责，不计较
+工作经历：2021年在东莞带宝宝`;
+const rSelf = P.parseResume(SELF_EXACT);
+eq('自我评价：取原文', rSelf.selfEval, '本人老实本份，工作认真负责，不计较');
+eq('自我评价：只填原文', P.buildSelfIntro(rSelf), '本人老实本份，工作认真负责，不计较。');
+eq('自我评价：不再混入学历', /学历/.test(P.buildSelfIntro(rSelf)), false);
+eq('自我评价：不再混入语言/证书', /语言：|技能证书：/.test(P.buildSelfIntro(rSelf)), false);
+eq('自我评价：有原文时不拼客户评价', /客户评价/.test(P.buildSelfIntro(rSelf)), false);
+
+// 标签独占一行：后面的段落收进来，且不能重复（v0.5.3 曾出现同一句收两遍）
+const SELF_BLOCK = `姓名：孙九妹
+学历：高中
+【自我评价】
+性格温和，有耐心，喜欢小朋友。
+能吃苦耐劳，有责任心。
+工作经历：2020年在广州带宝宝`;
+const rBlock = P.parseResume(SELF_BLOCK);
+eq('自我评价：标签独占一行收后续段落', rBlock.selfEval, '性格温和，有耐心，喜欢小朋友。\n能吃苦耐劳，有责任心。');
+eq('自我评价：同一句不会被收两遍', (rBlock.selfEval.match(/性格温和/g) || []).length, 1);
+eq('自我评价：不出现双句号', /。。/.test(P.buildSelfIntro(rBlock)), false);
+
+// 同一行起了个头、后面续写
+const rInline = P.parseResume(`姓名：周十妹
+自我评价：为人踏实
+能吃苦耐劳，眼里有活
+工作经历：2019年在佛山带宝宝`);
+eq('自我评价：同一行开头的续写也收进来', rInline.selfEval, '为人踏实\n能吃苦耐劳，眼里有活');
+
+// 简历完全没写自我评价 → 兜底组装，且只拼站点没有独立字段的信息
+const rNone = P.parseResume(`姓名：吴十一
+性别：女
+学历：初中
+语言：粤语
+体重：110斤
+证书：育婴证
+客户评价：做饭好吃
+工作经历：2022年在深圳带宝宝`);
+eq('自我评价：没有原文时兜底组装', /体重 110斤/.test(P.buildSelfIntro(rNone)), true);
+eq('自我评价：兜底也带上客户评价', /客户评价：做饭好吃/.test(P.buildSelfIntro(rNone)), true);
+eq('自我评价：兜底不塞学历/语言/证书', /学历|语言：|技能证书：/.test(P.buildSelfIntro(rNone)), false);
+
+// 「自我评价：无」是占位写法，不算内容
+eq('自我评价：占位「无」不算内容', P.parseResume('姓名：郑十二\n自我评价：无\n工作经历：2021年在东莞带宝宝').selfEval, '');
+
 console.log(`✓ 格式用例 ${pass} 通过${fails.length ? `，${fails.length} 失败` : ''}`);
 for (const f of fails) console.log('  ✗ ' + f);
 if (fails.length) process.exitCode = 1;
