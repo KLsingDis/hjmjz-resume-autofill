@@ -7,7 +7,7 @@ const path = require('path');
 const SCRIPT = path.join(__dirname, '..', '..', 'hejmeng-resume-fill.user.js');
 const BEGIN = '/* ==================== 简历解析器';
 const END = '/* ==================== 页面填充';
-const EXPORTS = ['parseResume', 'matchLanguages', 'mapJobTypes', 'certTokens', 'certTargets', 'buildSelfIntro'];
+const EXPORTS = ['parseResume', 'matchLanguages', 'mapJobTypes', 'certTokens', 'certTargets', 'buildSelfIntro', 'expRange'];
 
 function loadParser(scriptPath = SCRIPT) {
   const src = fs.readFileSync(scriptPath, 'utf8');

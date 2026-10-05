@@ -91,6 +91,21 @@ M1 验收标准是「phone/name/jobType ≥ 基线 +20pt」，三个字段都大
 
 现状：49/49 命中；格式用例 90 → 94 条。
 
+### v0.5.5：工作经历时间段保存后为空
+
+根因（复现链）：
+
+- 脚本写时间的代码自 v0.3.0 起未变，一直是 `YYYY-MM` 直接塞进 range 输入框；但站点的日期控件是
+  `el-date-picker type="monthrange" value-format="yyyy-MM-dd"`，提交的是
+  `form.hmInfoExperienceList[i].startTime/endTime`，这两个字段只在控件 change 回调里写。
+- 离线复现（把站点真实表单与该回调照搬进 mock 表单）：输入框显示 `2023-01`，模型里 `startTime/endTime` 全为空字符串。
+
+修法：`setDateRange` 用 `.el-date-editor.__vue__` 发 `input` + `change`，把 `["YYYY-MM-DD","YYYY-MM-DD"]` 交给控件；
+缺结束时间时补成完整区间（至今→本月 / 下一条开始月前一月 / 当年 12 月），并把原始时间段留在内容框。
+
+离线表单端到端验证（`node .tmp-site/mock-test.js`）：A 阿姨 3/3、B 阿姨 3/3、示例丙 5/5、示例甲 4/4 行的
+`startTime/endTime` 均正确落进模型。格式用例 94 → 102 条（新增 `expRange` 与 `ongoing` 断言）。
+
 ## 五、语料体检结论（一次性审计，结论留档）
 
 - 字段标签变体频次（`sampled_resumes.txt` 全文）：接单类型 780、是否接受外派 668、会不会开车/电动车 392、薪资要求 483、是否接受宠物 404、现住址类 415、客家 267、潮汕 131、白话 55。别名表据此收词。

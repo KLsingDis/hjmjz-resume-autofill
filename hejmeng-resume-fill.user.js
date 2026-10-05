@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.5.4
+// @version      0.5.5
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -13,7 +13,7 @@
   'use strict';
 
   // 面板上显示的版本号：必须和文件头 @version 一致（test/format-cases.js 会断言，防止对不上）
-  const VERSION = '0.5.4';
+  const VERSION = '0.5.5';
 
   /* ==================== 简历解析器（纯规则，可单测） ==================== */
 
@@ -406,6 +406,7 @@
       // 一行里可能塞了好几段经历，先按「新时段起点」切开，再逐段当独立经历处理
       for (const line of splitExpLine(stripped)) {
       let startYear = '', startMonth = '', endYear = '', endMonth = '', body = '';
+      let ongoing = false; // 简历写「至今/现在」的：结束时间留空，但填表时补到本月
       let matched = false;
       const mm = line.match(EXP_RE);
       if (mm) {
@@ -418,6 +419,7 @@
           endYear = mm[3] || '';
           endMonth = mm[5] ? String(m2).padStart(2, '0') : (SPECIAL_MONTH[mm[4]] || '');
           body = mm[7] || '';
+          ongoing = !!mm[6];
         }
       }
       if (!matched) {
@@ -436,6 +438,7 @@
         }
         matched = true;
         startYear = ms[1];
+        ongoing = /至今|现在|迄今/.test(line);
         // 「2018年底」是开始时间里的特殊月，别错记到结束时间上
         startMonth = ms[2] ? String(monthNum(ms[2])).padStart(2, '0') : (SPECIAL_MONTH[ms[3]] || '');
         body = (ms[4] || '').replace(INLINE_END_RE, (all, y, sp, mo) => {
@@ -451,7 +454,7 @@
       const startTxt = startMonth ? `${startYear}-${startMonth}` : `${startYear}`;
       const endTxt = endYear ? (endMonth ? `${endYear}-${endMonth}` : `${endYear}`) : '';
       const period = endTxt ? `${startTxt}~${endTxt}` : startTxt;
-      r.experiences.push({ startYear, startMonth, endYear, endMonth, period, body });
+      r.experiences.push({ startYear, startMonth, endYear, endMonth, period, body, ongoing });
       }
     }
 
@@ -500,6 +503,37 @@
     if (r.custEval) parts.push(`客户评价：${r.custEval}。`);
     if (r.selfEval) parts.push(`自我评价：${r.selfEval}。`);
     return parts.join('\n');
+  }
+
+  /* ---------- 工作经历的时间段 → 站点日期控件需要的 [起, 止] ---------- */
+
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const ymNum = (y, m) => parseInt(y, 10) * 100 + parseInt(m || '1', 10);
+
+  // 站点工作经历的时间段是 el-date-picker「monthrange」+ value-format="yyyy-MM-dd"：
+  // 值必须是 [起, 止] 两个 "YYYY-MM-DD" 字符串（起=当月 1 号，止=当月最后一天）。
+  // 结束时间缺失时依次尝试：①「至今/现在」→ 填到本月；② 收在下一条经历开始月的前一个月；③ 按年份收口（-12）。
+  function expRange(exp, nextExp) {
+    if (!exp.startYear) return null;
+    const sm = String(exp.startMonth || '01');
+    let ey = exp.endYear;
+    let em = exp.endMonth || '12';
+    if (!ey) {
+      if (exp.ongoing) {
+        const d = new Date();
+        ey = String(d.getFullYear());
+        em = pad2(d.getMonth() + 1);
+      } else if (nextExp && nextExp.startYear && ymNum(nextExp.startYear, nextExp.startMonth) > ymNum(exp.startYear, sm)) {
+        const d = new Date(+nextExp.startYear, +ymNum(nextExp.startYear, nextExp.startMonth) % 100 - 2, 1);
+        ey = String(d.getFullYear());
+        em = pad2(d.getMonth() + 1);
+      } else {
+        ey = String(exp.startYear);
+        em = '12';
+      }
+    }
+    const lastDay = new Date(+ey, +em, 0).getDate();
+    return [`${exp.startYear}-${sm}-01`, `${ey}-${em}-${pad2(lastDay)}`];
   }
 
   /* ==================== 页面填充 ==================== */
@@ -557,8 +591,20 @@
 
   async function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
+  // 把值交给 Vue 日期控件。只往输入框塞文字的话，控件的 value 不会变，
+  // 站点保存时读的 form.hmInfoExperienceList[i].startTime/endTime 就是空——看着填了、存下去是空。
+  async function setDateRange(row, range) {
+    const ed = row.querySelector('.el-date-editor');
+    const vm = ed && ed.__vue__;
+    if (!vm || typeof vm.$emit !== 'function') return false;
+    vm.$emit('input', range);        // 更新 v-model → 控件显示并记住值
+    await sleep(60);                 // 等 value prop 回灌
+    vm.$emit('change', vm.value);    // 触发站点 hmInfoExperienceEve → 写 startTime/endTime
+    return true;
+  }
+
   // 填一条工作经历：有时间信息就写入月份选择器（只有年份时开始默认 -01、结束默认 -12），没有就留空
-  async function fillOneExperience(exp) {
+  async function fillOneExperience(exp, nextExp) {
     const btn = findAddExpBtn();
     if (!btn) return false;
     btn.click();
@@ -568,20 +614,18 @@
     if (!row) return false;
     const startInp = row.querySelector('input[placeholder="开始月份"]');
     const endInp = row.querySelector('input[placeholder="结束月份"]');
-    if (exp.startYear && startInp) {
-      const ym = `${exp.startYear}-${String(exp.startMonth || '01').padStart(2, '0')}`;
-      setNativeValue(startInp, ym);
-      startInp.style.outline = '2px solid #67c23a';
-    }
-    if (exp.endYear && endInp) {
-      const ym = `${exp.endYear}-${String(exp.endMonth || '12').padStart(2, '0')}`;
-      setNativeValue(endInp, ym);
-      endInp.style.outline = '2px solid #67c23a';
+    const range = expRange(exp, nextExp);
+    let dateOk = false;
+    if (range) dateOk = await setDateRange(row, range);
+    if (!dateOk) {
+      // 兜底：拿不到 Vue 组件时退回原来的写法（至少能从界面上看见时间）
+      if (exp.startYear && startInp) { setNativeValue(startInp, range ? range[0].slice(0, 7) : `${exp.startYear}-${pad2(exp.startMonth || '01')}`); startInp.style.outline = '2px solid #67c23a'; }
+      if (exp.endYear && endInp) { setNativeValue(endInp, `${exp.endYear}-${pad2(exp.endMonth || '12')}`); endInp.style.outline = '2px solid #67c23a'; }
     }
     const ta = row.querySelector('textarea');
     if (!ta) return false;
-    // 起止时间都写进了日期选择器，内容框就不再重复时间段；否则保留原始时间段表述
-    const content = (exp.startYear && exp.endYear) ? exp.body : `${exp.period} ${exp.body}`;
+    // 结束时间是简历里明确写了的，内容框就不再重复时间段；否则（推送出来的结束时间）保留原始表述
+    const content = (dateOk && exp.endYear) ? exp.body : `${exp.period} ${exp.body}`;
     setNativeValue(ta, content);
     ta.style.outline = '2px solid #67c23a';
     setTimeout(() => {
@@ -803,9 +847,13 @@
 
     if (parsed.experiences.length) {
       log(`—— 工作经历：共 ${parsed.experiences.length} 条 ——`);
-      for (const exp of parsed.experiences) {
-        const done = await fillOneExperience(exp);
-        log(`${done ? '✅' : '❌'} ${exp.period} ${exp.body.slice(0, 30)}${exp.body.length > 30 ? '…' : ''}`);
+      for (let i = 0; i < parsed.experiences.length; i++) {
+        const exp = parsed.experiences[i];
+        const done = await fillOneExperience(exp, parsed.experiences[i + 1]);
+        const range = expRange(exp, parsed.experiences[i + 1]);
+        const when = range ? (exp.endYear ? `时间段 ${range[0]} ~ ${range[1]}` : `时间段 ${
+          range[0]} ~ ${range[1]}（简历没写结束时间，已自动收口）`) : '无时间段';
+        log(`${done ? '✅' : '❌'} ${when} ${exp.body.slice(0, 24)}${exp.body.length > 24 ? '…' : ''}`);
       }
     } else {
       log('⏭️ 工作经历：未解析到时间段条目');

@@ -192,6 +192,25 @@ eq('证书同义词：加号分隔的多证书', P.certTargets('月嫂证+催乳
 eq('证书同义词：和字分隔的多证书', P.certTargets('育婴证和早教证'), ['育婴师证', '早教证']);
 eq('证书同义词：无证书', P.certTargets('暂无证书'), ['无']);
 
+// ---------- v0.5.5：工作经历时间段 → 日期控件要的 [起, 止]（只往输入框塞文字是存不下的） ----------
+// 站点保存读 form.hmInfoExperienceList[i].startTime/endTime，只有日期控件 change 时才写；
+// 控件是 monthrange + value-format=yyyy-MM-dd，所以值必须是两个 YYYY-MM-DD。
+eq('时间段：起止都有', P.expRange({ startYear: '2023', startMonth: '01', endYear: '2024', endMonth: '12' }, null), ['2023-01-01', '2024-12-31']);
+eq('时间段：只给年份按月收口', P.expRange({ startYear: '2023', endYear: '2024' }, null), ['2023-01-01', '2024-12-31']);
+eq('时间段：2月按闰年算天数', P.expRange({ startYear: '2020', startMonth: '02', endYear: '2020', endMonth: '02' }, null), ['2020-02-01', '2020-02-29']);
+eq('时间段：没写结束时间时收在下一条开始月之前', P.expRange({ startYear: '2019', startMonth: '01' }, { startYear: '2020', startMonth: '03' }), ['2019-01-01', '2020-02-29']);
+eq('时间段：都没有就按年份收口', P.expRange({ startYear: '2023', startMonth: '05' }, null), ['2023-05-01', '2023-12-31']);
+eq('时间段：没有起始年份则不给值', P.expRange({ startYear: '' }, null), null);
+
+const ONGOING = P.parseResume(`姓名：孙七妹
+工作经历：
+2019年1月到2021年3月在广州带宝宝
+2023年5月到现在在佛山做饭搞卫生`);
+eq('至今的经历打了 ongoing 标记', ONGOING.experiences.map((e) => !!e.ongoing), [false, true]);
+const nowEnd = new Date();
+const nowMonth = String(nowEnd.getFullYear()) + '-' + String(nowEnd.getMonth() + 1).padStart(2, '0');
+eq('至今的经历填到本月', P.expRange(ONGOING.experiences[1], null)[1].slice(0, 7), nowMonth);
+
 console.log(`✓ 格式用例 ${pass} 通过${fails.length ? `，${fails.length} 失败` : ''}`);
 for (const f of fails) console.log('  ✗ ' + f);
 if (fails.length) process.exitCode = 1;
