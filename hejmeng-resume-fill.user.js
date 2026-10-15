@@ -1088,6 +1088,13 @@
     const bp = clampPos(bPos.left, bPos.top, 48, 48);
     bubble.style.left = bp.left + 'px'; bubble.style.top = bp.top + 'px';
     makeDraggable(bubble, bubble, 'bubble');
+    // 窗口缩放/换显示器时，把跑出屏幕的圆标拉回可视区（否则小窗口看不到，全屏才现身）
+    window.addEventListener('resize', () => {
+      const b = clampPos(bubble.offsetLeft, bubble.offsetTop, 48, 48);
+      bubble.style.left = b.left + 'px'; bubble.style.top = b.top + 'px';
+      LS.set('bubble', b);
+      if (panelOpen) placePanel();
+    });
 
     const panel = document.createElement('div');
     panel.id = 'hmrf-panel';
