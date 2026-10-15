@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.6.5
-// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
+// @version      0.6.6
+// @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦/年初/元月终点、号日、同年省略结束年、两位年份、行内带到/做到终点），一行多段/序号/emoji 前缀/字段行塞经历都能拆开，下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
 // @updateURL    https://gitee.com/klsing/hjmjz-resume-autofill/raw/master/hejmeng-resume-fill.user.js
@@ -15,7 +15,7 @@
   'use strict';
 
   // 面板上显示的版本号：必须和文件头 @version 一致（test/format-cases.js 会断言，防止对不上）
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
 
   /* ==================== 简历解析器（纯规则，可单测） ==================== */
 
@@ -30,7 +30,7 @@
       // 微信粘贴带来的占位符（[图片]/[视频]…）：不携带任何信息，整条剥掉，别写进表单
       .replace(/[［\[](?:图片|视频|语音|表情|动画表情|链接|文件|音乐|位置)[］\]]/g, '')
       .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-      .replace(/[—–]/g, '-')
+      .replace(/[—–－]/g, '-')
       .replace(/[～]/g, '~');
   }
 
@@ -80,7 +80,7 @@
     family: ['家庭情况', '家庭成员'],
     language: ['语言种类', '语言能力', '语言', '语种'],
     taste: ['做菜口味', '口味', '做饭口味', '饭菜口味', '菜系口味'],
-    expYears: ['工作经验', '工作经历年限', '从业年限', '工龄', '从业时间'],
+    expYears: ['工作经验', '工作经历年限', '从业年限', '工龄', '从业时间', '工作年限'],
     eduSkill: ['早教技能'],
     custEval: ['客户评价', '职业评价'],
     selfEval: ['自我评价', '自我介绍', '个人简介', '自我简介', '性格特点', '本人性格', '性格爱好'],
@@ -242,34 +242,57 @@
 
   const CN_MONTH = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
   const monthNum = (s) => (/^\d+$/.test(s) ? +s : CN_MONTH[s] || 0);
-  const SPECIAL_MONTH = { 年底: '12', 年末: '12', 年尾: '12', 元旦: '01', 年头: '01' };
+  // 两位数年份归一：「16年」「25年2月」→ 2000 年代 + 年；30-99 → 1900 年代（家政语料里 30 年代后的都是上世纪）
+  const normYear = (y) => (y && y.length === 2 ? String((+y <= 29 ? 2000 : 1900) + +y) : y);
 
-  // 时间段：YYYY[.年/…]M月 [-_~至到一] YYYY[.年/…]M月|年底/元旦|至今（年份强制 19/20xx，防手机号/身份证误匹配）
-  // 组：1 开始年 2 开始月 3 结束年 4 结束特殊月(年底/元旦…) 5 结束月 6 至今 7 正文
+  const SPECIAL_MONTH = { 年底: '12', 年末: '12', 年尾: '12', 元旦: '01', 元月: '01', 年头: '01', 年初: '01' };
+
+  // 时间段：YYYY[.年/…]M月 [号日]? [-_~至到一] (YYYY[.年/…]M月[号日]?|年底/元旦/至今)
+  // 组：1 开始年 2 开始月 3 开始日(带「号/日」，可能空) 4 开始特殊月(年初/年底…) 5 至今 6 结束年 7 结束特殊月 8 结束月 9 结束日 10 省略年的结束月 11 其结束日 12 正文
+  // 兼容写法：「2021年10年到2023年5月」月后多写一个「年」；「2022年1月~6月」同年省略结束年（结束年回落到开始年，
+  // 结束月必须带「月」字，防「6月1日-5日」这种日期区间被当成工作时段）；「2024年2月18号至2025年7月9号」带日；
+  // 序号前缀允许「1,」「（1）」及 🌹🔥 等装饰 emoji
   // 年后缀的负向断言：别把「2020年底」的「年」吃掉，否则「底」落进正文、结束月丢失
   // 结束月允许「2026.7」这种点号分隔写法（不用带「月」），但纯数字必须带「月」锚点，防「8000-9000」误匹配
-  const EXP_RE = /^\s*(?:[（(]?\d+[)）]|[\d]+[.、])?\s*((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})?\s*月?\s*份?\s*[-_~至到一]+\s*(?:((?:19|20)\d{2})\s*(?:(?:[.年/](?![底末尾旦头]))\s*)?(?:(年底|年末|年尾|元旦|年头)|(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月?\s*份?)?|(至今|现在|到现在|迄今))\s*(.*)$/;
+  const EXP_RE = /^\s*(?:(?:[（(]?\d+[)）]|[\d]+[.、，,]|[🌹🌺🌸🌷🌻🔥⭐✅✨💪🎈🍀])\s*)?\s*((?:(?:19|20)\d{2}|\d{2}(?=年)))(?:[.年/](?![底末尾旦头初]))*\s*(?:(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月?\s*份?(\d{1,2}\s*[号日])?|(年初|年底|年末|元旦|年头))?\s*年?\s*[-_~至到一]+\s*(?:(至今|现在|到现在|迄今)|((?:(?:19|20)\d{2}|\d{2}(?=年)))\s*(?:(?:[.年/](?![底末尾旦头]))\s*)?(?:(年底|年末|年尾|元旦|元月|年头)|(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月?\s*份?(\d{1,2}\s*[号日])?)?|(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?(\d{1,2}\s*[号日])?)\s*(.*)$/u;
   // 单时间点：2023年在东莞… / 本人自2018开始… / 2019整一年，在外贸公司…（终点可能在行内：带到/做到 YYYY年M月）
-  const EXP_SINGLE_RE = /^\s*(?:[（(]?[①②③④⑤⑥⑦⑧⑨⑩\d]+[)）]|[\d]+[.、])?\s*[一-龥]{0,4}?((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(?:(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?|(年底|年末|元旦|年头))?\s*(?:起|至今|以来|整一年|整年|全年)?\s*(?:在|从事)?(.*)$/;
-  // 行内终点：…带到2023年3月 / …做到2014年5月 / …到2024年9月份下户 / …做到2020年元旦
-  const INLINE_END_RE = /[，,。；;、\s]*(?:带到|做到|直到|至|到)\s*((?:19|20)\d{2})(?:[.年/](?![底末尾旦头]))*\s*(?:(年底|年末|年尾|元旦|年头)|(\d{1,2})\s*月?\s*份?)?/;
+  const EXP_SINGLE_RE = /^\s*(?:(?:[（(]?[①②③④⑤⑥⑦⑧⑨⑩\d]+[)）]|[\d]+[.、，,]|[🌹🌺🌸🌷🌻🔥⭐✅✨💪🎈🍀])\s*)?\s*[一-龥]{0,4}?((?:(?:19|20)\d{2}|\d{2}(?=年)))(?:[.年/](?![底末尾旦头初]))*\s*(?:(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*份?(\d{1,2}\s*[号日])?|(年初|年底|年末|元旦|元月|年头))?\s*(?:起|至今|以来|整一年|整年|全年)?\s*(?:在|从事)?(.*)$/u;
+  // 行内终点：…带到2023年3月 / …做到2014年5月 / …到2024年9月份下户 / …做到2020年元旦 / …至2024年初
+  const INLINE_END_RE = /[，,。；;、\s]*(?:带到|做到|直到|至|到)\s*((?:(?:19|20)\d{2}|\d{2}(?=年)))(?:[.年/](?![底末尾旦头]))*\s*(?:(年初|年底|年末|年尾|元旦|年头)|(\d{1,2})\s*月?\s*(?:\d{1,2}\s*[号日]?)?)?/;
 
-  // 「一个新时段的开头」：2019年3月到/一/至/～2021年5月…（末尾接「至今/现在」也算）
-  const EXP_HEAD_RANGE_RE = /^(?:19|20)\d{2}\s*(?:[.年/](?![底末尾旦头]))*\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})?\s*月?\s*份?\s*[-_~至到一]+\s*(?:(?:19|20)\d{2}|至今|现在|到现在|迄今)/;
+  // 「一个新时段的开头」：2019年3月到/一/至/～2021年5月…（末尾接「至今/现在」也算；允许序号前缀与带日写法）
+  const EXP_HEAD_RANGE_RE = /^(?:(?:[（(]?\d+[)）]|[\d]+[.、，,])\s*)?(?:(?:19|20)\d{2}|\d{2}(?=年))\s*(?:[.年/](?![底末尾旦头]))*\s*(?:(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月?\s*(?:\d{1,2}\s*[号日]?)?|年初|年底|年末|元旦|年头)?\s*年?\s*[-_~至到一]+\s*(?:(?:19|20)\d{2}|\d{2}(?=年)|至今|现在|到现在|迄今|(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月(?:份)?(?:\s*\d{1,2}\s*[号日]?)?)/;
 
   // 一条行里塞了多段经历（「…。2024年7月一2025年8月…，2025年10月一2026年8月…」）时先切开再逐段解析。
-  // 只在「句末标点」之后切开，或「逗号后紧跟一个完整时段」时切开，避免把正文里提到的年份误当新经历。
+  // 在「句末标点/逗号顿号 + 空白」之后切开（空白长短不限，防「。 2020年」「， 2023年」漏拆）；
+  // 「1, 2023年…」「2、2013年…」这种有序号的列表项，前面不是标点也切。其余情况不切，避免把正文里提到的年份误当新经历。
   function splitExpLine(line) {
+    // 两位年简写区间先展开（「19至21年…」→ 2019~2021年…），否则行首已匹配后整段会粘进正文
+    line = line.replace(/(?<![0-9])(?<![0-9]{3})(\d{2})至(\d{2})(?=年)/g, (m, a, b) => normYear(a) + '~' + normYear(b));
     const out = [];
     let start = 0;
     for (let i = 1; i < line.length; i++) {
-      const prev = line[i - 1];
-      const strong = /[。！？；;\n]/.test(prev);
-      const weak = !strong && /[，,、]/.test(prev);
-      if (!strong && !weak) continue;
-      const rest = line.slice(i);
-      if (weak && !EXP_HEAD_RANGE_RE.test(rest)) continue;
-      if (!EXP_RE.test(rest) && !EXP_SINGLE_RE.test(rest)) continue;
+      const rest = line.slice(i).replace(/^\s+/, '');
+      if (!/^(?:(?:[（(]?\d+[)）]|[\d]+[.、，,])?\s*(?:(?:19|20)\d{2}|\d{2}(?=年))|[一-龥]{2,8}?(?:(?:19|20)\d{2}|\d{2}(?=年)))/.test(rest)) continue;
+      const numbered = /^(?:[（(]?\d+[)）]|[\d]+[.、，,])\s*(?:(?:19|20)\d{2}|\d{2}(?=年))/.test(rest);
+      let j = i - 1;
+      while (j >= 0 && /\s/.test(line[j])) j--;
+      const strong = !numbered && j >= 0 && /[。！？；;]/.test(line[j]);
+      const weak = !numbered && j >= 0 && /[，,、]/.test(line[j]);
+      // 「做辅食2023年10月一2024年7月…」：描述直接粘在时段前（无标点），切开——前半算描述残行
+      const gluedDesc = !numbered && !strong && !weak
+        && /^[一-龥]{2,6}?(?:19|20)\d{2}\s*年?\s*(?:\d{1,2}\s*月?)?\s*[-_~至到一]+\s*(?:(?:19|20)\d{2}|至今|现在)/.test(rest);
+      if (!numbered && !strong && !weak && !gluedDesc) continue;
+      // 「，2020年猎得中海花城湾…」：逗号后是单点时间+干活描述，也算新段（要有干活动词，防「，2020年疫情…」误拆）
+      const singleHead = weak && /^(?:(?:19|20)\d{2}|\d{2})\s*年(?=\s*\d{0,2}\s*月?\s*[一-龥0-9])/.test(rest)
+        && /在|做|带|煮|照顾|接送|饭|卫生|单|宝|孩|老/.test(rest.slice(0, 24))
+        // 「2025年10月25号刚下户」是上一条的结束日，不是新一段
+        && !/^(?:(?:19|20)\d{2}|\d{2})\s*年\s*(?:\d{1,2}\s*月\s*)?(?:\d{1,2}\s*[号日]\s*)?[一-龥]{0,3}(?:下户|离开|结束|离职|完工)/.test(rest);
+      if (weak && !EXP_HEAD_RANGE_RE.test(rest)
+        && !/^[一-龥]{0,8}?(?:(?:19|20)\d{2}|\d{2}(?=年))\s*年?\s*[-_~至到一]+\s*(?:(?:19|20)\d{2}|\d{2}(?=年)|至今|现在)/.test(rest)
+        && !singleHead) continue;
+      const restCore = rest.replace(/^[一-龥]{0,8}?(?=(?:19|20)\d{2})/, '');
+      if (!EXP_RE.test(restCore) && !EXP_SINGLE_RE.test(restCore)) continue;
       out.push(line.slice(start, i));
       start = i;
     }
@@ -280,9 +303,11 @@
   const looksLikeExperience = (l) => EXP_RE.test(l) || EXP_SINGLE_RE.test(l);
 
   // 「自我评价/自我介绍」的标签（单一来源：别名表 + 常见变体）。冒号可省略：
-  // 育天使等模板直接写「个人评价性格随和，好沟通…」，标签和正文之间没有标点
-  const SELF_LABELS = '自我评价|自我介绍|自我简介|个人简介|个人评价|自我描述|自我评鉴|自我介绍及评价|本人评价|性格特点|本人性格|性格爱好';
-  const SELF_LABEL_RE = new RegExp(`^(${SELF_LABELS})\\s*[:：]?\\s*(.*)$`);
+  // 育天使等模板直接写「个人评价性格随和，好沟通…」，标签和正文之间没有标点。
+  // 长词排前面（正则 alternation 先匹配谁）：「性格」这种短词垫最后，免得抢走「性格特点」。
+  // 兼容「15：性格特点/自我评价 : 良好」——标签可带序号前缀、可叠「/自我评价」后缀。
+  const SELF_LABELS = '自我介绍及评价|自我评价|自我介绍|自我简介|个人简介|个人评价|个人简述|个人介绍|个人性格|自我描述|自我评鉴|自我总结|个人自述|本人评价|我本人性格|性格特点|本人性格|性格爱好|性格';
+  const SELF_LABEL_RE = new RegExp(`^\\s*(?:[（(]?\\d{1,2}[)）]?\\s*[:：.、,，]?\\s*)?(${SELF_LABELS})(?:\\s*[/／]\\s*(?:自我评价|自我介绍|自我简介))?\\s*[:：]?\\s*(.*)$`);
   // 行级去重（同一段被两种排版都收进来时只留一份）
   function dedupeLines(arr) {
     const seen = new Set();
@@ -300,15 +325,19 @@
   // 两种排版都支持：① 标签后同一行；② 标签独占一行、正文在后面段落（遇到下一个字段行/分隔线/经历行就停）。
   function extractSelfEval(lines) {
     const out = [];
+    const claimed = new Set(); // 已被上面标签收作续写的行，不再当标签行解析（防「性格…」行被收两遍）
     for (let i = 0; i < lines.length; i++) {
+      if (claimed.has(i)) continue;
       const m = nf(lines[i]).match(SELF_LABEL_RE);
       if (!m) continue;
       const inline = (m[2] || '').trim();
       if (inline) out.push(inline);
-      // 同一行写了开头、后面还有续写的，继续往下收，直到下一个字段/分隔线/经历行
+      // 同一行写了开头、后面还有续写的，继续往下收，直到下一个字段/分隔线/经历行/经历段落标题
       for (let j = i + 1; j < lines.length; j++) {
         const l = lines[j];
-        if (isFieldLine(l) || SEP_RE.test(l) || looksLikeExperience(l)) break;
+        if (isFieldLine(l) || SEP_RE.test(l) || looksLikeExperience(l) || /^[^，。:：\s]{0,4}?(?:工作经历|工作经验|家政经历|家政履历|工作履历|从业经历)/.test(nf(l))
+          || /[:：]\s*[^0-9]{0,8}(?:19|20)\d{2}/.test(l)) break;
+        claimed.add(j);
         out.push(l.trim());
       }
     }
@@ -327,9 +356,11 @@
 
   function parseResume(raw) {
     const text = normalizeText(raw);
-    // 去掉行首的【】标题括号，如「【自我评价】：xxx」→「自我评价：xxx」
+    // 去掉行首的【】标题括号，如「【自我评价】：xxx」→「自我评价：xxx」。右括号可能是半角（语料里出现过「【个人性格]」）
     const rawLines = text.split(/\r?\n/)
-      .map((s) => s.trim().replace(/^【(.+?)】\s*[:：]?/, '$1：'))
+      .map((s) => s.trim().replace(/^【(.+?)(?:】|\])\s*[:：]?/, '$1：')
+        .replace(/^[\[〔【『「]+/, '').replace(/[\]〕】』」]+$/, '')
+        .replace(/^[（(]?\d{1,2}[)）.、,，](?=[一-龥])/, ''))
       .filter(Boolean);
     // 手机输入常把字段名折断（「学」⏎「历:初中」）：只有拼起来正好是一个字段标签行时才合并
     const lines = [];
@@ -339,13 +370,15 @@
       else lines.push(cur);
     }
     // 「…下户。个人评价性格随和…」：评价标签夹在经历正文同一行里时拆开——
-    // 前半（到句号为止）仍算经历正文，标签起的新行交给自我评价（不加这句它会被并进最后一条经历）
-    const SELF_SPLIT_RE = new RegExp(`([。！？!?；;，,])\\s*(${SELF_LABELS})\\s*[:：]?`);
+    // 前半（到句号为止）仍算经历正文，标签起的新行交给自我评价（不加这句它会被并进最后一条经历）。
+    // 标签前是句读，或标签紧跟汉字且带冒号（「…相处和睦自我评价: 我做事认真…」没有标点也拆）
+    const SELF_SPLIT_RE = new RegExp(`([。！？!?；;，,])\\s*(${SELF_LABELS})\\s*[:：]?|([一-龥])(?=(${SELF_LABELS})\\s*[:：])`);
     for (let i = lines.length - 1; i >= 0; i--) {
       const m = lines[i].match(SELF_SPLIT_RE);
       if (!m) continue;
-      const rest = lines[i].slice(m.index + 1).trim();
-      lines.splice(i, 1, lines[i].slice(0, m.index + 1), ...(rest ? [rest] : []));
+      const cut = m.index + 1; // 句读/尾字留在前半，标签起新行交给自我评价
+      const rest = lines[i].slice(cut).trim();
+      lines.splice(i, 1, lines[i].slice(0, cut), ...(rest ? [rest] : []));
     }
 
     const r = {
@@ -423,6 +456,7 @@
         if (/^(接|在|带|做|找|上|钟点|手机|电话|姓名|名字|籍贯|年龄|身高|体重|类型|学历|民族|家政|语言|生肖|婚姻|烹饪|口味|技能|证书|证件|评价|自我|特长|其它|其他|健康|工资|薪资|区域|开车|宠物|外派|要求|意向|现住|现居|地址|休息|时间|背景|家庭|子女|婚史)/.test(t)) return;
         cands.push({ n: t, prio });
       };
+      push(trimNameTail(rawName), 1); // 标签取值裁尾（「蒙芸菲住市桥桥南…」→ 蒙芸菲）
       const mA = text.match(/([一-龥]{2,4})的手机号/);
       if (mA && !/阿姨|大姐|姐|老师|先生|女士/.test(mA[1])) push(mA[1], 1);
       for (const line of phoneLines) {
@@ -474,10 +508,18 @@
         else if (last) last.body = (last.body ? last.body + ' ' : '') + it.text;
       }
     };
+    // 经历段落标题的剥标签正则：标签尾巴可能很长（「工作经历（需要详细工作时间，地址，内容）：」），
+    // 统一剥到第一个数字为止；剥剩的非数字尾巴是工龄/模板说明，不是经历正文，直接丢弃
+    const EXP_LABEL_STRIP_RE = /^(?:(?:[（(]?\d+[)）.]|[\d]+[.、，,])\s*)?(?:工作经历|工作经验|家政经历|家政履历|工作履历|从业经历|家政经验|工作简介|工作\/家政经历)\s*[:：]?([^0-9]{0,40})/;
+    // 经历正文后面粘着的非经历杂行（薪资/备注/证件类）：见到就收口，别并进上一条经历
+    const EXP_JUNK_RE = /(?:薪资|工资|备注|附语|附注|说明|微信|身份证|体检|健康证|户口|居住证|银行卡|驾照|证书|证件|菜系|擅长)[:：!！]|^(?:备注|说明|附语|附注)/;
+    const expQueue = [];
     for (const rawLine of lines) {
-      // 出生/毕业/身份证行不参与经历匹配。只挡「不像时间段经历」的行：
-      // 带时间段的经历行正文里写到「带宝宝从出生至3岁」不能被误伤（EXP_RE 能匹配的行直接放行）
-      if (!EXP_RE.test(rawLine) && /出生|毕业|身份证/.test(rawLine)) continue;
+      // 出生/毕业/身份证行不参与经历匹配。只挡「不像经历」的行：
+      // 「2025年从刚出生至3个月，由妈妈带回下户」这种行确实是经历，不能因正文含「出生」就丢——
+      // 只有「整行都没有正经时段」的出生/毕业/身份证行才跳过
+      const auxRange = /[-_~至到一]+\s*(?:19|20)\d{2}|至今|现在|迄今/.test(rawLine);
+      if (!EXP_RE.test(rawLine) && !auxRange && /出生|毕业|身份证/.test(rawLine)) continue;
       if (SEP_RE.test(rawLine)) { flushPending(); afterSep = true; continue; }
       // 自我评价/个人评价类标签行（可无冒号）：正文由 extractSelfEval 统一收取，绝不并进经历。
       // 标签后的段落（无论标签是否带正文）都属该字段：复用 afterField 机制跳过，否则续写段会重复并进经历
@@ -486,50 +528,124 @@
       // 经历段落标题（可无冒号）：它前面攒的无标签行是页头/字段信息，不是哪条经历的描述，清掉
       if (isExpSectionLabel(rawLine)) { flushPending(); afterField = false; continue; }
       // 剥离行首「工作经历：」类标签（时间段与标签同在一行时，如「工作经历：2018年至2019年…」）
-      const stripped = rawLine.replace(/^(工作经历|工作经验|家政经历)\s*[:：]?[^0-9]{0,15}/, '');
-      // 「工作经历:3年」这种是工龄不是经历段落：整行是字段行、剥掉标签后又不像经历 → 当边界
+      const stripped = rawLine.replace(EXP_LABEL_STRIP_RE, '');
+      // 「工作经历:3年」这种是工龄不是经历段落：整行是字段行、剥掉标签后又不像经历 → 当边界。
+      // 但「特长专长：2012年—2013年…」这种把整段经历塞进别的字段行的，剥到冒号后按经历解析
       if (isFieldLine(rawLine) && !looksLikeExperience(stripped)) {
-        flushPending();
-        afterField = isHeadingOnlyField(rawLine) && !isExpSectionLabel(rawLine);
-        continue;
+        let afterColon = rawLine.replace(/^[^:：]{1,15}[:：]\s*/, '');
+        // 工龄尾巴挡在时段前（「工作经验：13年家政经验，2013-2016年…」）：剥掉「N年…，」再判
+        if (!looksLikeExperience(afterColon)) {
+          const am = afterColon.match(/^\d{1,2}\s*年[^,，、。；]{0,15}[,，、.]\s*(?=((?:19|20)\d{2}))/);
+          if (am) afterColon = afterColon.slice(am[0].length);
+        }
+        // 年龄/证件/学历类字段后面的年份不是经历；「工作年限：2015至2020在肇庆…」这种整段塞进来的要放行（要求带完整时段）
+        const hardSkip = /年龄|出生|属相|生肖|从业时间|工龄|证书|证件|学历|教育/.test(rawLine);
+        const usable = !hardSkip && (/工作年限/.test(rawLine) ? EXP_RE.test(afterColon) : looksLikeExperience(afterColon));
+        if (afterColon === rawLine || !usable) {
+          flushPending();
+          afterField = isHeadingOnlyField(rawLine) && !isExpSectionLabel(rawLine);
+          continue;
+        }
+        expQueue.push(...splitExpLine(afterColon));
+      } else {
+        // 标签尾巴是纯中文简述（「工作/家政经历，私人公司煮饭保洁四年2022年…」的「私人公司煮饭保洁四年」）：
+        // 它是第一条经历的正文，丢进 pending 等时间占位条认领
+        const lm = rawLine.match(EXP_LABEL_STRIP_RE);
+        if (lm && lm[1]) {
+          const tail = lm[1].replace(/^[^一-龥]+/, '').trim();
+          if (tail.length >= 4 && tail.length <= 20 && !/[:：，,。、；]/.test(tail) && !looksLikeExperience(tail)) {
+            pending.push({ text: tail, tail: false });
+          }
+        }
+        let work = stripped;
+        // 模板说明尾巴后接经历（「…越详细越好找工作：2016-2022 在厦门做家政」）：剥到冒号后的时段再解析
+        if (!looksLikeExperience(work)) {
+          const gm = work.match(/^[^0-9。！？；;]{6,50}[:：]\s*(?=((?:19|20)\d{2}))/);
+          if (gm) work = work.slice(gm[0].length);
+        }
+        // 一行里可能塞了好几段经历，先按「新时段起点」切开，再逐段当独立经历处理
+        expQueue.push(...splitExpLine(work));
       }
-      // 一行里可能塞了好几段经历，先按「新时段起点」切开，再逐段当独立经历处理
-      for (const line of splitExpLine(stripped)) {
+      while (expQueue.length) {
+      const line0 = expQueue.shift();
+      // 手机号开头的行（脱敏卡片「13900000041  籍贯：…」）：剥掉号码再判，防「1916」被当年份
+      let line = line0.replace(/^\s*1[3-9]\d{9}(\s+|$)/, '').replace(/^[.、·•‧]+/, '').trim();
+      // 两个时段粘在一起（「2022年11月份2023年11月份」中间漏写连接符）：补一个「~」
+      line = line.replace(/^((?:19|20)\d{2}\s*年\s*\d{1,2}\s*月(?:份)?)(?=(?:19|20)\d{2}\s*年)/, '$1~');
+      // 两位年简写区间（「19至21年在坂田…」→ 2019~2021年；前面不是 4 位年份才动手）
+      line = line.replace(/(?<![0-9])(?<![0-9]{3})(\d{2})至(\d{2})(?=年)/g, (m, a, b) => normYear(a) + '~' + normYear(b));
+      // 行首「M月D号」缺年份（上一段刚写完的结束年就是它的开始年）：「9月2号接手…至2025年12月4号」
+      if (!/(?:19|20)\d{2}/.test(line)) {
+        const md = line.match(/^(\d{1,2})\s*月\s*(\d{1,2}\s*[号日])/);
+        const prevExp = r.experiences[r.experiences.length - 1];
+        if (md && prevExp && prevExp.endYear) line = `${prevExp.endYear}年${line}`;
+      }
+      // 序号粘在年份上（「12016年2月-2018年6月」= 1 + 2016年）：剥掉序号
+      line = line.replace(/^\d{1,2}(?=(?:19|20)\d{2}\s*年)/, '');
+      // 行首残尾里藏着时段（「单位厨工四年2019年-2022年」的描述尾巴）：剥到年份再解析。
+      // 约束：残尾 2-12 字、不含句读和连接符（防吃掉区间的开始月）、以量词或标签性文字收尾
+      const preRest = line.match(/^([^0-9。！？；;，,]{2,12}?)(?=((?:19|20)\d{2}))/);
+      if (preRest && !/[-_~至到一]/.test(preRest[1]) && /[一-龥]/.test(preRest[1])) {
+        const after = line.slice(preRest[1].length);
+        // 残尾以量词/标签词收尾（「单位厨工四年」），或后面紧跟完整时段（「做辅食2023年10月一2024年7月」）
+        if (/(?:年|月|经历|经验|工作|家政|单|户)$/.test(preRest[1])
+          || /^\d{4}\s*年?\s*\d{0,2}\s*月?\s*[-_~至到一]+\s*(?:(?:19|20)\d{2}|至今|现在)/.test(after)) line = after;
+      }
       let startYear = '', startMonth = '', endYear = '', endMonth = '', body = '';
       let ongoing = false; // 简历写「至今/现在」的：结束时间留空，但填表时补到本月
       let matched = false;
       const mm = line.match(EXP_RE);
       if (mm) {
         const m1 = mm[2] ? monthNum(mm[2]) : 0;
-        const m2 = mm[5] ? monthNum(mm[5]) : 0;
-        if (m1 <= 12 && m2 <= 12) {
+        const endM = mm[8] || mm[10] || '';
+        const m2 = endM ? monthNum(endM) : 0;
+        // 「2021年6月1日-5日」是日期区间不是工作时段：省略结束年时，结束侧不允许再带日
+        const dayRange = !mm[6] && !!mm[3] && !!mm[11];
+        if (m1 <= 12 && m2 <= 12 && !dayRange) {
           matched = true;
-          startYear = mm[1];
-          startMonth = mm[2] ? String(m1).padStart(2, '0') : '';
-          endYear = mm[3] || '';
-          endMonth = mm[5] ? String(m2).padStart(2, '0') : (SPECIAL_MONTH[mm[4]] || '');
-          body = mm[7] || '';
-          ongoing = !!mm[6];
+          startYear = normYear(mm[1]);
+          startMonth = mm[2] ? String(m1).padStart(2, '0') : (SPECIAL_MONTH[mm[4]] || '');
+          // 同年省略结束年：「2022年1月~6月」的结束时间回落到开始年
+          endYear = normYear(mm[6]) || (mm[5] ? '' : ((mm[8] || mm[7] || mm[10]) ? startYear : ''));
+          endMonth = mm[8] ? String(m2).padStart(2, '0') : (mm[10] ? String(m2).padStart(2, '0') : (SPECIAL_MONTH[mm[7]] || ''));
+          body = mm[12] || '';
+          ongoing = !!mm[5];
         }
       }
       if (!matched) {
         const ms = line.match(EXP_SINGLE_RE);
-        if (!ms || (ms[2] && monthNum(ms[2]) > 12)) {
+        // 「2021年6月1日-5日发放」是日期区间不是工作时段：带日后又紧跟「-N日」的拒绝
+        const dayRange = ms && ms[3] && /^[-—–]?\s*\d{1,2}\s*[号日]/.test(ms[5] || '');
+        // 两位数年份必须有实义正文（「育儿嫂10年。」是工龄不是 2010 年；「16年罗湖带宝宝」是）；
+        // 「13年家政经验，2013-2016年…」的工龄尾巴后面粘着真实时段，也不是 2013 年
+        const yyWeak = ms && ms[1].length === 2 && (
+          !/[一-龥]{2}/.test((ms[5] || '').replace(INLINE_END_RE, ' ').replace(/^[年，,、.\s]+/, ''))
+          || /^\s*(?:(?:[（(]?\d+[)）.]|[\d]+[.、，,])\s*)?\d{2}\s*年[^,，、。；]{0,12}[,，、.]\s*(?:19|20)\d{2}/.test(line)
+          || /^(?:家政|工龄|经验|从业)/.test((ms[5] || '').trim())
+          || /龄[，,。]/.test((ms[5] || '').trim().slice(0, 4)) // 「10年驾龄，也会骑电动车…」
+        );
+        if (!ms || dayRange || yyWeak || (ms[2] && monthNum(ms[2]) > 12)) {
+          // 一行里还藏着别的时间段（「13年家政经验，2013-2016年在番禺…」）：切开再逐段走一遍
+          const sub = splitExpLine(line);
+          if (sub.length > 1) { expQueue.unshift(...sub); continue; }
           // 字段标题行（含「技能特长和能力：」这种带尾巴的）以及它下面的正文，都不并进上一条经历
           if (isFieldLine(line)) { flushPending(); afterField = isHeadingOnlyField(line) && !isExpSectionLabel(line); continue; }
           if (afterField) continue;
+          // 带着年份却不是经历行的，多是证书/证件/链接类杂行（「生活技能证书[2015年小车C1驾照证]」），别攒进 pending 污染正文；
+          // 但「第5家：2023年增城…」这种描述在前的正文要留住，交给下一条时间行认领
+          if (EXP_JUNK_RE.test(line) || (/(?:19|20)\d{2}/.test(line) && /证书|证件|驾照|身份证|健康证|体检|https?:|hmInfoH5|点击查看/.test(line))) { flushPending(); continue; }
           // 先攒着：下一条经历如果是「只有时间、没有描述」，这些文字就是它的正文；否则算上一条经历的延续
           // 行首游离的「十 」是来源文本的序号噪音，剥掉（时间行内联正文在下方统一处理）
           pending.push({ text: line.replace(/^十\s+/, ''), tail: afterSep });
           continue;
         }
         matched = true;
-        startYear = ms[1];
+        startYear = normYear(ms[1]);
         ongoing = /至今|现在|迄今/.test(line);
         // 「2018年底」是开始时间里的特殊月，别错记到结束时间上
-        startMonth = ms[2] ? String(monthNum(ms[2])).padStart(2, '0') : (SPECIAL_MONTH[ms[3]] || '');
-        body = (ms[4] || '').replace(INLINE_END_RE, (all, y, sp, mo) => {
-          endYear = y;
+        startMonth = ms[2] ? String(monthNum(ms[2])).padStart(2, '0') : (SPECIAL_MONTH[ms[4]] || '');
+        body = (ms[5] || '').replace(INLINE_END_RE, (all, y, sp, mo) => {
+          endYear = normYear(y);
           endMonth = sp ? SPECIAL_MONTH[sp] : (mo && +mo <= 12 ? String(+mo).padStart(2, '0') : '');
           return ' ';
         });
@@ -537,12 +653,27 @@
       afterSep = false; // 分隔线后只要还有经历行，后面的文字仍算这条经历的延续
       afterField = false;
       body = body.replace(/^[年，,、.\s]+/, '').trim().replace(/^十\s+/, ''); // 行首游离的「十 」是来源文本的序号噪音
+      body = body.replace(/^\d{1,2}(?=[一-龥])/, ''); // 月份后漏写「月」直接粘正文（「2024年10在广州…」→ 剥掉残留的「10」）
+      body = body.replace(/^[年，,、.\s]*月(?=[，,、.\s])/, ''); // 「2016年年头月到2019年…」SINGLE 路径残留的「月」前缀
+      body = body.replace(/^初(?=[一-龥])/, ''); // 「2024至2026年6月初在…」行内终点留下的「初」
+      body = body.replace(/^(?:\s*-\s*\d{1,2}){1,3}\s*(?=[一-龥])/, ''); // 「2018-09至2023-07」拆开后残留的「-09 -07」日期碎片
       // 「描述在前、时间在后」：这一行只有时间，正文在上一行（pending 里）；
       // 但上一条还是等正文的占位条时，pending 属于它——时间独占一行连排时不能抢上一条的描述
       if (!body && pending.length) {
         const prev = r.experiences[r.experiences.length - 1];
         if (prev && !prev.body) flushPending();
-        else body = claimPending();
+        else {
+          // pending 里混着自己就像经历的段落（剥掉标签后剩「2020年11月至2024年11月…」）时，那些段落
+          // 归不到这条「只有时间」的经历头上——丢回队列先解析成独立经历，其余文字才是本条的正文
+          const keep = [];
+          for (const it of pending) {
+            const seg = it.text.replace(EXP_LABEL_STRIP_RE, '');
+            if (!it.tail && looksLikeExperience(seg)) expQueue.unshift(seg);
+            else keep.push(it);
+          }
+          pending = keep;
+          body = claimPending();
+        }
       } else flushPending();
       if (!body) {
         // 「时间在前、描述在后」：时间独占一行、正文在下一行（「2011年03月-2013年05月⏎在广州…带宝宝」）。
@@ -552,7 +683,10 @@
         r.experiences.push({ startYear, startMonth, endYear, endMonth, period: endTxt0 ? `${startTxt0}~${endTxt0}` : startTxt0, body: '', ongoing });
         continue;
       }
-      if (/^[元块万千]/.test(body)) continue;
+      if (/^\d{6,}/.test(body)) continue; // 正文以 6+ 数字开头 = 手机号/证件碎片，整条丢弃
+      // 页头碎片（「2025育婴简历」「🌹个人简历🌹」）不是经历；带真实工作内容的关键词放行
+      if (/^[元块万千](?=[0-9千百两面])/.test(body)) continue; // 薪资碎片（「元5000」「万5千」）；「万科云城」这类地名放行
+      if (/^(新)?(育婴|月嫂|家政|养老|保姆|护老|阿姨|个人)?简历/.test(body) && !/带|做|在|单|宝|孩|煮|卫/.test(body)) continue;
       const startTxt = startMonth ? `${startYear}-${startMonth}` : `${startYear}`;
       const endTxt = endYear ? (endMonth ? `${endYear}-${endMonth}` : `${endYear}`) : '';
       const period = endTxt ? `${startTxt}~${endTxt}` : startTxt;
