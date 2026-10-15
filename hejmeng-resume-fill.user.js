@@ -1151,7 +1151,13 @@
       await fillAll(parsed, log);
     };
     panel.querySelector('#hmrf-clear').onclick = () => { panel.querySelector('#hmrf-ta').value = ''; logBox.textContent = ''; };
-    panel.querySelector('#hmrf-close').onclick = () => togglePanel(false);
+    // ✕ 是「用完这份简历」的显式结束：连原文带解析日志一起清掉，不留明文驻留页面
+    // （气泡点按只是暂时收起不清理，方便再打开继续操作）
+    panel.querySelector('#hmrf-close').onclick = () => {
+      panel.querySelector('#hmrf-ta').value = '';
+      logBox.textContent = '';
+      togglePanel(false);
+    };
 
     makeDraggable(panel, panel.querySelector('#hmrf-head'), 'panel');
   }
