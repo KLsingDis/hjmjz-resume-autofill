@@ -2,7 +2,7 @@
 
 > 依据：`texts/` 下 6 个微信群聊导出 JSON（WeFlow 格式），共约 1.1 万条简历类消息、6556 种结构签名。分析脚本：`analyze_corpus.py` / `sample_resumes.py` / `field_stats.py` / `time_stats.py`，抽样集：`sampled_resumes.txt`。
 >
-> **状态（最近一次更新）：M0–M3 全部完成，并按用户实测简历做了多轮报障修复（v0.5.1 起）。** 当前版本 0.6.1。
+> **状态（最近一次更新）：M0–M3 全部完成，并按用户实测简历做了多轮报障修复（v0.5.1 起）。** 当前版本 0.6.2。
 > 指标与语料审计明细见 [`test/BASELINE.md`](test/BASELINE.md)。门禁：`node test/run-all.js`。
 
 ## 进展速览
