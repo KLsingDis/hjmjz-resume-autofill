@@ -335,6 +335,29 @@ eq('时间独占一行：第3条时段与正文', [rPic.experiences[2].period, r
 eq('时间独占一行：第4条剥掉行首序号「十」', [rPic.experiences[3].period, rPic.experiences[3].body.startsWith('十')], ['2024-06~2025-01', false]);
 eq('时间独占一行：页头杂行不当正文', rPic.experiences.every((e) => !/三证齐全/.test(e.body)), true);
 
+// ---------- v0.6.5：无冒号的「个人评价/自我评价」不再写进工作经历 ----------
+const EVAL_NO_COLON = `姓名：钱小芬
+工作经历
+2011年03月-2013年05月
+在广州越秀客户家带宝宝，从宝宝26天至2岁3个月;
+2024年06月-2025年01月
+十 在广州花都区客户家带宝宝，从宝宝42天至8个月。个人评价性格随和，好沟通，做事细心勤快
+擅长针对0-3岁宝宝提供早期引导，培养宝宝五大核心能力
+尊重个人隐私。`;
+const rNoColon = P.parseResume(EVAL_NO_COLON);
+eq('无冒号评价：经历条数', rNoColon.experiences.length, 2);
+eq('无冒号评价：末条正文不掺评价', /个人评价|性格随和|五大核心|个人隐私/.test(rNoColon.experiences[1].body), false);
+eq('无冒号评价：末条正文保留经历原文', rNoColon.experiences[1].body.includes('从宝宝42天至8个月'), true);
+eq('无冒号评价：评价整体进自我评价', rNoColon.selfEval.includes('性格随和，好沟通') && rNoColon.selfEval.includes('五大核心能力') && rNoColon.selfEval.includes('尊重个人隐私'), true);
+eq('无冒号评价：自我评价开头不带标签词', rNoColon.selfEval.startsWith('性格随和'), true);
+const EVAL_HEAD_ONLY = P.parseResume(`姓名：吴十二
+工作经历：2021年-2023年在东莞带宝宝
+个人评价
+性格随和，好沟通，做事细心勤快
+会煲各种广东靓汤`);
+eq('评价标签独占一行：正文进自我评价', EVAL_HEAD_ONLY.selfEval, '性格随和，好沟通，做事细心勤快\n会煲各种广东靓汤');
+eq('评价标签独占一行：后续段落不并进经历', /性格随和|广东靓汤/.test(EVAL_HEAD_ONLY.experiences[0].body), false);
+
 // ---------- 面板内置的 3 份示例简历（一键载入演示用）不得回归 ----------
 const srcText = fs.readFileSync(SCRIPT, 'utf8');
 const sIdx = srcText.indexOf('const SAMPLES = {');

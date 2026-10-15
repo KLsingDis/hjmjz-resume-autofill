@@ -279,8 +279,10 @@
 
   const looksLikeExperience = (l) => EXP_RE.test(l) || EXP_SINGLE_RE.test(l);
 
-  // 「自我评价/自我介绍」的标签（单一来源：别名表 + 常见变体）
-  const SELF_LABEL_RE = /^(自我评价|自我介绍|自我简介|个人简介|个人评价|自我描述|自我评鉴|自我介绍及评价|本人评价|性格特点|本人性格|性格爱好)\s*[:：]\s*(.*)$/;
+  // 「自我评价/自我介绍」的标签（单一来源：别名表 + 常见变体）。冒号可省略：
+  // 育天使等模板直接写「个人评价性格随和，好沟通…」，标签和正文之间没有标点
+  const SELF_LABELS = '自我评价|自我介绍|自我简介|个人简介|个人评价|自我描述|自我评鉴|自我介绍及评价|本人评价|性格特点|本人性格|性格爱好';
+  const SELF_LABEL_RE = new RegExp(`^(${SELF_LABELS})\\s*[:：]?\\s*(.*)$`);
   // 行级去重（同一段被两种排版都收进来时只留一份）
   function dedupeLines(arr) {
     const seen = new Set();
@@ -335,6 +337,15 @@
       const cur = rawLines[i], next = rawLines[i + 1];
       if (next && cur.length <= 2 && /^[一-龥]+$/.test(cur) && isFieldLine(cur + next)) { lines.push(cur + next); i++; }
       else lines.push(cur);
+    }
+    // 「…下户。个人评价性格随和…」：评价标签夹在经历正文同一行里时拆开——
+    // 前半（到句号为止）仍算经历正文，标签起的新行交给自我评价（不加这句它会被并进最后一条经历）
+    const SELF_SPLIT_RE = new RegExp(`([。！？!?；;，,])\\s*(${SELF_LABELS})\\s*[:：]?`);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const m = lines[i].match(SELF_SPLIT_RE);
+      if (!m) continue;
+      const rest = lines[i].slice(m.index + 1).trim();
+      lines.splice(i, 1, lines[i].slice(0, m.index + 1), ...(rest ? [rest] : []));
     }
 
     const r = {
@@ -468,6 +479,10 @@
       // 带时间段的经历行正文里写到「带宝宝从出生至3岁」不能被误伤（EXP_RE 能匹配的行直接放行）
       if (!EXP_RE.test(rawLine) && /出生|毕业|身份证/.test(rawLine)) continue;
       if (SEP_RE.test(rawLine)) { flushPending(); afterSep = true; continue; }
+      // 自我评价/个人评价类标签行（可无冒号）：正文由 extractSelfEval 统一收取，绝不并进经历。
+      // 标签后的段落（无论标签是否带正文）都属该字段：复用 afterField 机制跳过，否则续写段会重复并进经历
+      const sm = rawLine.match(SELF_LABEL_RE);
+      if (sm) { flushPending(); afterField = true; continue; }
       // 经历段落标题（可无冒号）：它前面攒的无标签行是页头/字段信息，不是哪条经历的描述，清掉
       if (isExpSectionLabel(rawLine)) { flushPending(); afterField = false; continue; }
       // 剥离行首「工作经历：」类标签（时间段与标签同在一行时，如「工作经历：2018年至2019年…」）
