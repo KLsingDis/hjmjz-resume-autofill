@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.6.1
+// @version      0.6.2
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -15,7 +15,7 @@
   'use strict';
 
   // 面板上显示的版本号：必须和文件头 @version 一致（test/format-cases.js 会断言，防止对不上）
-  const VERSION = '0.6.1';
+  const VERSION = '0.6.2';
 
   /* ==================== 简历解析器（纯规则，可单测） ==================== */
 
@@ -27,6 +27,8 @@
   // 只把全角数字/字母转半角；连接符统一；中文标点保持原样
   function normalizeText(raw) {
     return raw
+      // 微信粘贴带来的占位符（[图片]/[视频]…）：不携带任何信息，整条剥掉，别写进表单
+      .replace(/[［\[](?:图片|视频|语音|表情|动画表情|链接|文件|音乐|位置)[］\]]/g, '')
       .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
       .replace(/[—–]/g, '-')
       .replace(/[～]/g, '~');
@@ -462,9 +464,12 @@
       }
     };
     for (const rawLine of lines) {
-      // 出生年份等非经历行不参与经历匹配
-      if (/出生|毕业|身份证/.test(rawLine)) continue;
+      // 出生/毕业/身份证行不参与经历匹配。只挡「不像时间段经历」的行：
+      // 带时间段的经历行正文里写到「带宝宝从出生至3岁」不能被误伤（EXP_RE 能匹配的行直接放行）
+      if (!EXP_RE.test(rawLine) && /出生|毕业|身份证/.test(rawLine)) continue;
       if (SEP_RE.test(rawLine)) { flushPending(); afterSep = true; continue; }
+      // 经历段落标题（可无冒号）：它前面攒的无标签行是页头/字段信息，不是哪条经历的描述，清掉
+      if (isExpSectionLabel(rawLine)) { flushPending(); afterField = false; continue; }
       // 剥离行首「工作经历：」类标签（时间段与标签同在一行时，如「工作经历：2018年至2019年…」）
       const stripped = rawLine.replace(/^(工作经历|工作经验|家政经历)\s*[:：]?[^0-9]{0,15}/, '');
       // 「工作经历:3年」这种是工龄不是经历段落：整行是字段行、剥掉标签后又不像经历 → 当边界
@@ -499,7 +504,8 @@
           if (isFieldLine(line)) { flushPending(); afterField = isHeadingOnlyField(line) && !isExpSectionLabel(line); continue; }
           if (afterField) continue;
           // 先攒着：下一条经历如果是「只有时间、没有描述」，这些文字就是它的正文；否则算上一条经历的延续
-          pending.push({ text: line, tail: afterSep });
+          // 行首游离的「十 」是来源文本的序号噪音，剥掉（时间行内联正文在下方统一处理）
+          pending.push({ text: line.replace(/^十\s+/, ''), tail: afterSep });
           continue;
         }
         matched = true;
@@ -515,11 +521,23 @@
       }
       afterSep = false; // 分隔线后只要还有经历行，后面的文字仍算这条经历的延续
       afterField = false;
-      body = body.replace(/^[年，,、.\s]+/, '').trim();
-      // 「描述在前、时间在后」：这一行只有时间，正文在上一行（pending 里）
-      if (!body && pending.length) { body = claimPending(); }
-      else flushPending();
-      if (!body || /^[元块万千]/.test(body)) continue;
+      body = body.replace(/^[年，,、.\s]+/, '').trim().replace(/^十\s+/, ''); // 行首游离的「十 」是来源文本的序号噪音
+      // 「描述在前、时间在后」：这一行只有时间，正文在上一行（pending 里）；
+      // 但上一条还是等正文的占位条时，pending 属于它——时间独占一行连排时不能抢上一条的描述
+      if (!body && pending.length) {
+        const prev = r.experiences[r.experiences.length - 1];
+        if (prev && !prev.body) flushPending();
+        else body = claimPending();
+      } else flushPending();
+      if (!body) {
+        // 「时间在前、描述在后」：时间独占一行、正文在下一行（「2011年03月-2013年05月⏎在广州…带宝宝」）。
+        // 先占位入列，正文行经 flushPending 补进来；最终仍没等到正文的占位条收尾时剔除
+        const startTxt0 = startMonth ? `${startYear}-${startMonth}` : `${startYear}`;
+        const endTxt0 = endYear ? (endMonth ? `${endYear}-${endMonth}` : `${endYear}`) : '';
+        r.experiences.push({ startYear, startMonth, endYear, endMonth, period: endTxt0 ? `${startTxt0}~${endTxt0}` : startTxt0, body: '', ongoing });
+        continue;
+      }
+      if (/^[元块万千]/.test(body)) continue;
       const startTxt = startMonth ? `${startYear}-${startMonth}` : `${startYear}`;
       const endTxt = endYear ? (endMonth ? `${endYear}-${endMonth}` : `${endYear}`) : '';
       const period = endTxt ? `${startTxt}~${endTxt}` : startTxt;
@@ -527,6 +545,8 @@
       }
     }
     flushPending(); // 末尾还没归属的文字：有经历就并进最后一条，否则按分隔线后的寄语处理
+    // 占位入列但始终没等到正文的条目（孤立数字行）不是经历，剔除
+    r.experiences = r.experiences.filter((e) => e.body);
 
     // 结尾寄语：手机号、电子简历链接这类噪音不进自我介绍
     const tail = tailLines

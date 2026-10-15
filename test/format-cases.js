@@ -309,6 +309,32 @@ eq('标签被折行（学⏎历:初中）也能取到学历', rSplit.education, 
 eq('值末尾多一个冒号不影响取值', rSplit.taste, '粵菜，清淡家常菜，煲汤');
 eq('附语落到 remark 字段', rSplit.remark, '本人是番禺本地人，擅长育儿育婴，煮饭，家务卫生收纳');
 
+// ---------- v0.6.2：微信[图片]占位符不写入；时间独占一行、正文在下一行（可连排） ----------
+const PIC_BLOCK = `姓名：钱小芬
+年龄：47岁
+[图片]
+自我评价：性格随和，好沟通[图片]，做事细心
+［图片］
+个人评价：诚实守信，尽心尽力为雇主服务
+三证齐全
+工作经历
+2011年03月-2013年05月
+在广州越秀客户家带宝宝，从宝宝26天至2岁3个月;
+2014年05月-2022年04月 在广东廉江客户家先主带大宝从满月至2岁3个月，在带二宝从出生至3岁3个月
+2022年05月-2024年05月
+在广东廉江客户家带宝宝，从宝宝2个月至2岁2个月;
+2024年06月-2025年01月
+十 在广州花都区客户家带宝宝，从宝宝42天至8个月。`;
+const rPic = P.parseResume(PIC_BLOCK);
+eq('图片占位符：自我评价里不含[图片]', /图片/.test(rPic.selfEval), false);
+eq('图片占位符：经历正文里不含[图片]', rPic.experiences.every((e) => !/图片/.test(e.body)), true);
+eq('时间独占一行：经历条数', rPic.experiences.length, 4);
+eq('时间独占一行：第1条时段与正文', [rPic.experiences[0].period, rPic.experiences[0].body.includes('广州越秀')], ['2011-03~2013-05', true]);
+eq('时间独占一行：第2条正文带「从出生」没被误伤', rPic.experiences[1].body.includes('从出生至3岁3个月'), true);
+eq('时间独占一行：第3条时段与正文', [rPic.experiences[2].period, rPic.experiences[2].body.includes('2岁2个月')], ['2022-05~2024-05', true]);
+eq('时间独占一行：第4条剥掉行首序号「十」', [rPic.experiences[3].period, rPic.experiences[3].body.startsWith('十')], ['2024-06~2025-01', false]);
+eq('时间独占一行：页头杂行不当正文', rPic.experiences.every((e) => !/三证齐全/.test(e.body)), true);
+
 // ---------- 面板内置的 3 份示例简历（一键载入演示用）不得回归 ----------
 const srcText = fs.readFileSync(SCRIPT, 'utf8');
 const sIdx = srcText.indexOf('const SAMPLES = {');
