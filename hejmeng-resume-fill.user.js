@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.6.2
+// @version      0.6.3
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦终点、行内带到/做到终点），下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -15,7 +15,7 @@
   'use strict';
 
   // 面板上显示的版本号：必须和文件头 @version 一致（test/format-cases.js 会断言，防止对不上）
-  const VERSION = '0.6.2';
+  const VERSION = '0.6.3';
 
   /* ==================== 简历解析器（纯规则，可单测） ==================== */
 
