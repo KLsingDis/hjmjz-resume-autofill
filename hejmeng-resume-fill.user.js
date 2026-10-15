@@ -117,7 +117,7 @@
       .replace(/的手机号.*$/, '')
       .replace(/[（(].*$/, '')
       .replace(/[，,。.;；:：\s].*$/, '')
-      .replace(/^[一-龥]{1,2}家政员/, '') // 「劳家政员劳小婵的手机号」→「劳小婵」
+      .replace(/^[一-龥]{1,2}家政员/, '') // 「喻家政员喻小婵的手机号」→「喻小婵」
       .trim();
   }
 
@@ -370,7 +370,7 @@
       remark: grab(lines, FIELD_ALIASES.remark),
       experiences: [],
     };
-    // 年龄清洗：「52岁135…黄小妍带小月龄」→「52岁」；日期型出生值（1968.10.26）保留原样
+    // 年龄清洗：「52岁135…宋小妍带小月龄」→「52岁」；日期型出生值（1968.10.26）保留原样
     const ageRaw = grab(lines, FIELD_ALIASES.age);
     // 「年龄:，44岁」这种前面带标点、后面粘字的都要取到纯年龄；取不到就保留原值（可能写的是出生日期）
     const am = ageRaw.match(/(\d{1,3})\s*岁/);
@@ -392,7 +392,7 @@
     }
 
     // 姓名兜底：labeled 姓名无效（空/超长/脱敏「X家政员」）时，从「X的手机号」「名字+电话」「电话+名字」、独立短行取名
-    // 号码后的 2-3 字常粘着动词/地名（「黄小妍带小月龄」→「黄小妍」），按停用字裁尾
+    // 号码后的 2-3 字常粘着动词/地名（「宋小妍带小月龄」→「宋小妍」），按停用字裁尾
     const NAME_TAIL_STOP = /[带做接在找会住想干上学去到有主帮照看管洗煮]/;
     const trimNameTail = (s) => {
       for (let i = 2; i < s.length; i++) if (NAME_TAIL_STOP.test(s[i])) return s.slice(0, i);
@@ -417,7 +417,7 @@
       for (const line of phoneLines) {
         const phoneAt = line.search(/1[3-9]\d{9}/);
         if (phoneAt < 0) continue;
-        // 「姓名：卢家政员13900000001卢小雅番禺市桥」：紧挨号码前的「X家政员」是脱敏标签，号前那段不能当名字，真名在号后
+        // 「姓名：许家政员13900000001许小雅番禺市桥」：紧挨号码前的「X家政员」是脱敏标签，号前那段不能当名字，真名在号后
         const preSeg = line.slice(0, phoneAt);
         const prefixIsMasked = /家政员\s*\d{0,4}\s*$/.test(preSeg);
         if (!prefixIsMasked) {
@@ -425,13 +425,13 @@
           const before = line.match(/(?:^|[\s，,、:：])([一-龥]{3}|[一-龥]{2})\d{0,4}[一-龥]{0,6}1[3-9]\d{9}/);
           if (before) push(before[1], 1);
         }
-        // 「李小兰姓名：李家政员13900000004…」：名字在行首，后面才是脱敏标签
+        // 「贺小兰姓名：贺家政员13900000004…」：名字在行首，后面才是脱敏标签
         const atStart = line.match(/^([一-龥]{2,3})(?=[^\s]*?(?:姓名|名字|家政员|的手机号))/);
         if (atStart) push(atStart[1], 1);
         const after = line.match(/1[3-9]\d{9}\s*([一-龥]{2,3})/);
         if (after) push(after[1], prefixIsMasked ? 0 : 1);
       }
-      // 独立短行姓名（无「姓名：」标签，如首行孤零零一个名字；或「叶小萍育儿」这种名字+工种）
+      // 独立短行姓名（无「姓名：」标签，如首行孤零零一个名字；或「舒小萍育儿」这种名字+工种）
       for (const line of lines.slice(0, 8)) {
         const role = line.match(/^([一-龥]{2,3})(?:阿姨|育儿|育婴|保姆|月嫂|钟点|保洁|护工)$/);
         if (role) { push(role[1], 1); continue; }
