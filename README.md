@@ -154,7 +154,7 @@ Tampermonkey 油猴脚本，适配和家盟家政管理系统「添加/编辑家
 ## 开发
 
 ```bash
-node tools/release.mjs patch -m "修：xxx"   # 发版：门禁 → 升版本号 → 提交 → 推送（推荐入口）
+node tools/release.mjs patch -m "修：xxx"   # 发版：门禁 → 升版本号 → 提交 → 推送 → 打tag → 建 gitee Release（推荐入口，需 .gitee-token）
 node test/run-all.js        # 门禁：格式用例 + 快照回归 + 金标准（全绿才提交）
 node test/format-cases.js   # 纯逻辑用例：时间段写法、误报防护、姓名/电话、语言与工种映射
 node test/run-tests.js      # 300 条快照 diff + 48 条金标准命中率 + 原 3 示例断言

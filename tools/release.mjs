@@ -1,17 +1,21 @@
 #!/usr/bin/env node
-// 一条命令发版：校验版本一致 → 跑门禁 → 升版本号 → 提交 → 推送
+// 一条命令发版：校验版本一致 → 跑门禁 → 升版本号 → 提交 → 推送 → 打 tag → 建 gitee 正式 Release
 //
 // 用法：
 //   node tools/release.mjs patch -m "修：xxx"     # 0.6.0 → 0.6.1
 //   node tools/release.mjs minor -m "新增：xxx"   # 0.6.0 → 0.7.0
 //   node tools/release.mjs major -m "重构"        # 0.6.0 → 1.0.0
 //   node tools/release.mjs 0.6.2 -m "指定版本"    # 直接给版本号
-//   附加开关：--dry-run（只看会做什么，不写文件）  --no-push（只提交不推送）
+//   附加开关：--dry-run（只看会做什么，不写文件）  --no-push（只提交不推送，也不打 tag/建 Release）
+//
+// gitee Release 需要仓库根目录的 .gitee-token（私人令牌，projects 权限；已 gitignore）。
+// 没有令牌则跳过 Release 步骤（tag 仍会打），可之后在网页端手动从 tag 创建发行版。
 //
 // 为什么不用 CI 自动发版：篡改猴只认脚本头 @version 变大，"发版"就是一次带版本号的 push。
 // 真正值得自动化的是本地这一串动作，所以做成这个脚本。
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -128,12 +132,73 @@ execFileSync('git', ['add', ...touched], { cwd: ROOT, stdio: 'inherit' });
 execFileSync('git', ['commit', '-m', message], { cwd: ROOT, stdio: 'inherit' });
 const sha = git(['rev-parse', '--short', 'HEAD']);
 
+// ---------- 7. 打 tag + gitee 正式 Release ----------
+// 更新日志：上一版本 tag 以来的提交列表（提交信息经脱敏约定，不含个人信息）
+const TAG = `v${next}`;
+const prevTag = (() => {
+  const prev = git(['tag', '-l', 'v[0-9]*'])
+    .split('\n').filter(Boolean)
+    .map((t) => t.slice(1))
+    .filter((v) => cmpVersion(v, next) < 0)
+    .sort(cmpVersion).pop();
+  return prev ? `v${prev}` : '';
+})();
+const changeList = prevTag ? git(['log', '--pretty=- %s', `${prevTag}..HEAD`]) : '';
+const notes = [
+  `和家盟家政员简历自动填写 ${TAG}`,
+  '',
+  `安装/更新：${RAW_URL}`,
+  '',
+  '## 更新内容',
+  changeList || '- （首个版本）',
+].join('\n');
+
+// gitee OpenAPI：POST 建 Release；已存在（重复发版同一版本）时 PATCH 更新内容
+async function createGiteeRelease() {
+  const token = readFileSync(path.join(ROOT, '.gitee-token'), 'utf8').trim();
+  const api = (method, p, params) => new Promise((resolve, reject) => {
+    const body = new URLSearchParams({ access_token: token, ...params }).toString();
+    const req = https.request({
+      hostname: 'gitee.com',
+      path: `/api/v5/repos/klsing/hjmjz-resume-autofill${p}`,
+      method,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) },
+    }, (res) => {
+      let d = '';
+      res.on('data', (c) => { d += c; });
+      res.on('end', () => { try { resolve({ status: res.statusCode, json: JSON.parse(d) }); } catch { resolve({ status: res.statusCode, json: { raw: d } }); } });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  const params = { tag_name: TAG, target_commitish: branch, name: notes.split('\n')[0], body: notes };
+  let r = await api('POST', '/releases', params);
+  if (r.json && r.json.tag_name) { console.log(`✓ gitee Release 已建：${r.json.html_url || TAG}`); return; }
+  const existed = r.json && r.json.messages && r.json.messages.some((m) => /已存在|存在/.test(m));
+  if (!existed) fail(`gitee Release 创建失败（HTTP ${r.status}）：${r.json.raw || JSON.stringify(r.json)}\n（tag 已推送，可到网页端手动从 ${TAG} 创建发行版）`);
+  const list = await api('GET', '/releases', { per_page: 30 });
+  const hit = (Array.isArray(list.json) ? list.json : []).find((x) => x.tag_name === TAG);
+  if (!hit) fail(`gitee 上找不到 ${TAG} 的已有 Release，请网页端检查`);
+  r = await api('PATCH', `/releases/${hit.id}`, params);
+  if (r.json && r.json.tag_name) console.log(`✓ gitee Release 内容已更新：${TAG}`);
+  else fail(`gitee Release 更新失败（HTTP ${r.status}）：${JSON.stringify(r.json)}`);
+}
+
 if (NO_PUSH) {
-  console.log(`\n✓ 已提交 ${sha}（--no-push，未推送）。手动推送： git push origin ${branch}`);
+  console.log(`\n✓ 已提交 ${sha}（--no-push，未推送/打tag/建Release）。手动： git push origin ${branch} && git tag -a ${TAG} -m … && git push origin ${TAG}`);
 } else {
   console.log(`\n— 推送 origin/${branch} —`);
   execFileSync('git', ['push', 'origin', branch], { cwd: ROOT, stdio: 'inherit' });
-  console.log(`\n✓ 发版完成：v${next}（提交 ${sha}）已推送到 origin/${branch}`);
+  console.log(`\n— 打 tag ${TAG} 并推送 —`);
+  execFileSync('git', ['tag', '-a', TAG, '-m', notes], { cwd: ROOT, stdio: 'inherit' });
+  execFileSync('git', ['push', 'origin', TAG], { cwd: ROOT, stdio: 'inherit' });
+  if (existsSync(path.join(ROOT, '.gitee-token'))) {
+    console.log('\n— 创建 gitee 正式 Release —');
+    await createGiteeRelease();
+  } else {
+    console.log('\n（无 .gitee-token，跳过 gitee Release；可之后在网页端从该 tag 创建发行版）');
+  }
+  console.log(`\n✓ 发版完成：${TAG}（提交 ${sha}）已推送到 origin/${branch}`);
 }
 
 console.log(`\n安装/更新链接：${RAW_URL}`);

@@ -220,10 +220,11 @@
 
 **v0.6.0 决策（现行）：转公开仓库，改用标准自更新链路。**
 
-- **发版动作本地自动化**（v0.6.1）：`node tools/release.mjs patch -m "修：xxx"`（也支持 `minor`/`major`/指定版本号、
+- **发版动作本地自动化**（v0.6.1，v0.6.4 起带 tag + gitee Release）：`node tools/release.mjs patch -m "修：xxx"`（也支持 `minor`/`major`/指定版本号、
   `--dry-run`、`--no-push`）。脚本会拒绝脏工作区、校验 `@version` 与面板常量一致、跑门禁（`node --check` +
   `test/format-cases.js`，有 `test/fixtures.json` 时再加跑快照回归）、把四处版本号一起改掉
-  （脚本头 / 面板常量 / README / 本文档），然后提交并推送。**不引入 CI**：篡改猴只认 `@version` 变大，
+  （脚本头 / 面板常量 / README / 本文档），然后提交并推送；推完自动打 `vX.Y.Z` 注解 tag（更新日志 =
+  上一 tag 以来的提交列表）并在 gitee 建正式 Release（需本机 `.gitee-token`，`projects` 权限，已 gitignore）。**不引入 CI**：篡改猴只认 `@version` 变大，
   发版本质就是一次带版本号的 push，上 CI 只会多一层出错点。
 
 - 仓库公开后，raw 地址本身公开可读，不再需要任何令牌：
