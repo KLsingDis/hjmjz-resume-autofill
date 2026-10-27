@@ -7,6 +7,8 @@ Tampermonkey 油猴脚本，适配和家盟家政管理系统「添加/编辑家
 
 - 悬浮橙色小海豚圆标 🐬，点击展开面板（圆标/面板均可拖拽，位置记忆）
 - 解析并填入：姓名、电话、民族、身高（自动把 1.55 米归一为 155 cm）、家庭情况
+- 兼容微信导出的消息包装（v0.7）：【笔记】/链接卡片的【标签】：值、聊天记录转发（发送者前缀）、
+  行内 [引用 某人：原文] 包裹、一行塞整份简历的「行内多标签」自动切开、[玫瑰]/[图片] 等占位与文字表情剥除
 - 电话提取：带标签的（联系电话/手机号/电话…）或无标签的独立手机号；身份证、证件号、银行卡行不参与
 - 姓名兜底：没有「姓名：」标签、或标签里是脱敏写法时，从「X的手机号」「名字+电话」「电话+名字」、首行短名字里认；脱敏卡片 `姓名：许家政员13900000001许小雅…` 能取到号后的真名，认不出就留空（不填「X家政员」这种假名）
 - 下拉选择项自动匹配（真实点击 el-select 选项）：
@@ -161,23 +163,33 @@ Tampermonkey 油猴脚本，适配和家盟家政管理系统「添加/编辑家
 node tools/release.mjs patch -m "修：xxx"   # 发版：门禁 → 升版本号 → 提交 → 推送 → 打tag → 建 gitee Release（推荐入口，需 .gitee-token）
 node test/run-all.js        # 门禁：格式用例 + 快照回归 + 金标准（全绿才提交）
 node test/format-cases.js   # 纯逻辑用例：时间段写法、误报防护、姓名/电话、语言与工种映射
-node test/run-tests.js      # 300 条快照 diff + 48 条金标准命中率 + 原 3 示例断言
-node test/run-tests.js --baseline   # 首次或重建快照基线（改动完善后再执行）
+node test/run-tests.js      # 快照 diff（旧 300+新区 150） + 金标准命中率 + 原 3 示例断言
+node test/run-tests.js --baseline   # 首次/重建快照基线（改动完善并逐条签字 diff 后才执行）
 node test/bench.js          # 金标准跑分，可传脚本路径跑别的版本（对比基线）
-node test/compare.js <旧脚本>        # 两版脚本在 300 条语料上的输出差异审计
+node test/compare.js <旧脚本>        # 两版脚本在快照语料上的输出差异审计
 node test/show-case.js 2 24         # 查某条金标准的原文/期望/实际（定位失败用例）
 node test/show-snapshot.js 111      # 查某条快照的原文与解析结果
 node test/show-examples.js          # 打印 3 份示例简历的解析结果（肉眼核对）
 node test/parse-text.js <文件>      # 解析任意文本文件（排查用户报的解析问题）
 ```
 
+语料驱动的迭代工具（v0.7，详见 PLAN-v0.6.md）：
+
+```bash
+python tools/build-corpus.py          # M0：四种导出归一盘点 → corpus-persons.jsonl（阿姨级去重）
+node test/mine-failures.js            # M1：阿姨级全量批跑 + 失败模式聚类 → 报告本机留存
+python tools/extend-fixtures.py       # M2：从增量追加 fixtures 新区（禁止全量重跑 gen_fixtures.py）
+node test/list-diffs.js               # M3/M4：全量快照 diff 清单（逐条签字用）
+```
+
 指标口径与语料审计结论见 [test/BASELINE.md](test/BASELINE.md)；
-解析能力提升方案与里程碑状态见 [PLAN-v0.5.md](PLAN-v0.5.md)。
+解析能力提升方案与里程碑状态见 [PLAN-v0.5.md](PLAN-v0.5.md)（v0.5 及之前）与 [PLAN-v0.6.md](PLAN-v0.6.md)（v0.7 语料驱动迭代）。
 
 ### 测试数据说明
 
-`test/fixtures.json`（300 条快照 + 48 条金标准）、`test/gold-candidates.txt`、`test/label_gold.py`
-与 `texts/`、`sampled_resumes.txt` 都是真实微信群聊导出的简历，含阿姨姓名与手机号，
+`test/fixtures.json`（旧 301 条快照 + 新区 150 条 + 82 条金标准）、`test/gold-candidates*.txt`、`test/label_gold.py`
+与 `test/build-gold2.py`、各类跑分报告（`m1-failure-report.md` 等）都是真实微信群聊导出的内容，含阿姨姓名与手机号，
 仅在本机做回归用，**已在 `.gitignore` 中排除，请勿对外传播**。
-换机器时用 `python gen_fixtures.py`（抽样去重）与 `python test/label_gold.py`（写金标准）从 `texts/` 重新生成，
-`node test/run-tests.js --baseline` 固化快照基线即可恢复门禁。
+换机器时用 `python tools/build-corpus.py` 归一语料、`python tools/extend-fixtures.py` 追加fixtures、
+`python test/label_gold.py` / `node test/build-gold2.js` 写金标准，`node test/run-tests.js --baseline` 固化快照基线即可恢复门禁。
+**禁止直接重跑 `gen_fixtures.py`**——它是全量覆写语义，会毁掉旧基线；增量一律走 `tools/extend-fixtures.py`。

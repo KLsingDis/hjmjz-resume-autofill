@@ -1,7 +1,10 @@
 # 利用新增语料优化简历识别效果（v0.6 方案，经对抗性审阅修订）
 
 > 依据：`C:\Users\KLsing\Downloads\texts` 下 4 类导出、13 份快照的新语料（已核实为累积导出，只读最新一份即可）。
-> 当前版本 0.6.5，门禁 `node test/run-all.js`，既往方案与语料审计见 [PLAN-v0.5.md](PLAN-v0.5.md) / [test/BASELINE.md](test/BASELINE.md)。
+> 当前版本 0.7.0，门禁 `node test/run-all.js`，既往方案与语料审计见 [PLAN-v0.5.md](PLAN-v0.5.md) / [test/BASELINE.md](test/BASELINE.md)。
+> **状态（2026-10-27）：M0–M3 全部完成并已发版 v0.7.0。** 金标准 82 条六字段严格口径 260/260 全绿；
+> 快照 451 条（旧 301 + 新区 150）diff 逐条签字后重固化；格式用例 217 条。
+> 指标与遗留见 [test/BASELINE.md](test/BASELINE.md) 第七节。
 > 审阅记录：docs/review/2026-10-27-plan-v06-data.md（17 条）、docs/review/2026-10-27-plan-v06-eng.md（14 条）。
 > **审阅记录含真实语料样例（姓名/手机号），按隐私口径不入公开仓库**，仅存本机（docs/review/ 已 gitignore）；仓库里留的是裁决结论（本文「零」节）。
 > 本文所有盘点数字为**探查阶段初步值**，以 M0 固化口径后的重跑结果为准（审阅质疑 1：现口径不可复现）。
