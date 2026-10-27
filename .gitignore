@@ -9,6 +9,22 @@ test/fixtures.json
 test/gold-candidates.txt
 test/label_gold.py
 
+# M1/M3 语料跑分的输出报告与候选集：含真实姓名/手机号，只留本机（脚本在仓库里，可随时重跑）
+test/m1-failure-report.md
+test/m3-diff-review.txt
+test/failures.jsonl
+test/gold-candidates2.txt
+# 金标准扩容的标注表（真实姓名/手机号 + 原文切片标记），同 label_gold.py 先例只留本机
+test/build-gold2.js
+
+# 对抗性审阅记录：论证留档但引用了语料样例（含真实姓名/手机号），公开仓库不入库、只留本机
+docs/review/
+
+# M0 语料归一产物：阿姨级去重样本与盘点（含真实手机号，仅本机）
+corpus-persons.jsonl
+corpus-inventory.md
+corpus-spotcheck.txt
+
 # 一次性的输入文件与本地密钥
 .tmp-*
 .gitee-token

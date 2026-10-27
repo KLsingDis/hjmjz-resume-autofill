@@ -13,7 +13,7 @@ const scriptPath = scriptArg ? path.resolve(scriptArg) : SCRIPT;
 const gold = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures.json'), 'utf8')).gold || [];
 
 const P = loadParser(scriptPath);
-const m = goldMetrics(P.parseResume, gold);
+const m = goldMetrics(P.parseResume, gold, { certTargets: P.certTargets });
 console.log(`脚本：${path.relative(path.join(__dirname, '..'), scriptPath)}`);
 console.log(formatReport(m, `金标准 ${m.count} 条（分母=各字段已标注条数）`));
 if (args.includes('--misses') && m.misses.length) {
