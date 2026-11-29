@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         和家盟家政员简历自动填写
 // @namespace    http://tampermonkey.net/
-// @version      0.7.1
+// @version      0.7.2
 // @description  悬浮小圆标 + 面板：粘贴简历文本 → 本地规则解析 → 自动填入「添加/编辑家政员」表单；电话提取与姓名兜底（含「X家政员」脱敏卡片）、「类型/求职意向」直取主要工作、证书多选/勾选自动匹配、多种时间段写法（. 分隔、一/至连接、年底/元旦/年初/元月终点、号日、同年省略结束年、两位年份、行内带到/做到终点），一行多段/序号/emoji 前缀/字段行塞经历都能拆开，下拉自动匹配，工作经历按时间段逐条填入
 // @author       kimi
 // @match        https://mate.hejmeng.com/*
@@ -15,7 +15,7 @@
   'use strict';
 
   // 面板上显示的版本号：必须和文件头 @version 一致（test/format-cases.js 会断言，防止对不上）
-  const VERSION = '0.7.1';
+  const VERSION = '0.7.2';
 
   /* ==================== 简历解析器（纯规则，可单测） ==================== */
 
@@ -1382,23 +1382,38 @@
     get(k, d) { try { const v = localStorage.getItem('hmrf_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('hmrf_' + k, JSON.stringify(v)); } catch (e) {} },
   };
+  const clamp = (v, min, max) => Math.min(Math.max(min, v), Math.max(min, max));
   const clampPos = (x, y, w, h) => ({
-    left: Math.min(Math.max(0, x), Math.max(0, window.innerWidth - w)),
-    top: Math.min(Math.max(0, y), Math.max(0, window.innerHeight - h)),
+    left: clamp(x, 0, window.innerWidth - w),
+    top: clamp(y, 0, window.innerHeight - h),
   });
 
   const css = `
     #hmrf-panel, #hmrf-bubble * { box-sizing: border-box; }
-    #hmrf-bubble { position: fixed; width: 48px; height: 48px; border-radius: 50%; z-index: 100000;
+    #hmrf-bubble { position: fixed; width: 44px; height: 44px; z-index: 100000;
       background: linear-gradient(135deg, #ffa940, #ff7a18); border: 2px solid #fff;
-      box-shadow: 0 2px 10px rgba(255,122,24,.55); display: flex; align-items: center; justify-content: center;
-      font-size: 24px; cursor: pointer; user-select: none; }
-    #hmrf-bubble:hover { transform: scale(1.08); }
-    #hmrf-panel { position: fixed; width: min(420px, 92vw); max-height: 85vh; z-index: 99999; display: none;
-      background: #fff; border: 1px solid #dcdfe6; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,.18);
-      font: 13px/1.5 "Microsoft YaHei", sans-serif; color: #303133; flex-direction: column; }
-    #hmrf-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px;
-      background: #409eff; color: #fff; border-radius: 8px 8px 0 0; cursor: move; user-select: none; flex: none; }
+      box-shadow: 0 3px 12px rgba(255,122,24,.42); display: flex; align-items: center; justify-content: center;
+      font-size: 22px; cursor: pointer; user-select: none;
+      transition: left .22s cubic-bezier(.22,1,.36,1), top .18s ease, transform .18s ease, border-radius .18s ease, opacity .18s ease; }
+    #hmrf-bubble[data-side="right"] { border-radius: 22px 0 0 22px; border-right: none; padding-left: 4px; opacity: .92; }
+    #hmrf-bubble[data-side="left"] { border-radius: 0 22px 22px 0; border-left: none; padding-right: 4px; opacity: .92; }
+    #hmrf-bubble[data-side="free"] { border-radius: 50%; transition: none; opacity: 1; }
+    #hmrf-bubble:hover { opacity: 1; transform: scale(1.06); }
+    #hmrf-panel { position: fixed; width: min(400px, 92vw); max-height: 86vh; z-index: 99999; display: none;
+      background: #fff; border: 1px solid #dcdfe6; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.16);
+      font: 13px/1.5 "Microsoft YaHei", sans-serif; color: #303133; flex-direction: column;
+      transition: left .22s cubic-bezier(.22,1,.36,1), top .18s ease; }
+    #hmrf-panel.dragging { transition: none; }
+    #hmrf-panel[data-dock="right"] { border-radius: 10px 0 0 10px; border-right: none; }
+    #hmrf-panel[data-dock="left"] { border-radius: 0 10px 10px 0; border-left: none; }
+    #hmrf-head { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px;
+      background: #409eff; color: #fff; border-radius: inherit; border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+      cursor: move; user-select: none; flex: none; }
+    .hmrf-head-actions { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+    .hmrf-head-btn { cursor: pointer; opacity: .88; padding: 0 3px; line-height: 1; }
+    .hmrf-head-btn:hover { opacity: 1; }
+    #hmrf-dock-btn { display: none; font-size: 12px; background: rgba(255,255,255,.2); border-radius: 4px; padding: 2px 6px; }
+    #hmrf-panel[data-dock="free"] #hmrf-dock-btn { display: inline-block; }
     #hmrf-body { padding: 10px 12px; overflow-y: auto; }
     #hmrf-ta { width: 100%; height: 150px; resize: vertical; padding: 6px 8px; border: 1px solid #dcdfe6;
       border-radius: 4px; font: 12px/1.5 Consolas, monospace; }
@@ -1411,52 +1426,89 @@
       border: 1px solid #ebeef5; border-radius: 4px; padding: 6px 8px; font-size: 12px; white-space: pre-wrap; }
   `;
 
-  function makeDraggable(el, handle, storageKey) {
-    handle.onmousedown = (e) => {
-      if (e.target.closest('#hmrf-close')) return;
-      e.preventDefault();
-      const ox = e.clientX - el.offsetLeft, oy = e.clientY - el.offsetTop;
-      const move = (ev) => {
-        const p = clampPos(ev.clientX - ox, ev.clientY - oy, el.offsetWidth, el.offsetHeight);
-        el.style.left = p.left + 'px'; el.style.top = p.top + 'px'; el.style.right = 'auto'; el.style.bottom = 'auto';
-      };
-      const up = () => {
-        document.removeEventListener('mousemove', move);
-        document.removeEventListener('mouseup', up);
-        if (storageKey) LS.set(storageKey, { left: el.offsetLeft, top: el.offsetTop });
-      };
-      document.addEventListener('mousemove', move);
-      document.addEventListener('mouseup', up);
-    };
-  }
-
   function initUI() {
     const style = document.createElement('style');
     style.textContent = css;
     document.head.appendChild(style);
 
-    // 小圆标：默认右下角，可拖，位置记忆
+    // 贴边状态读取与兼容迁移（旧格式 {left, top} 自动转成 {side, topRatio}）
+    const loadBubbleState = () => {
+      const raw = LS.get('bubble', null);
+      const vh = window.innerHeight, vw = window.innerWidth;
+      if (raw && (raw.side === 'left' || raw.side === 'right') && typeof raw.topRatio === 'number') return raw;
+      if (raw && typeof raw.left === 'number' && typeof raw.top === 'number') {
+        return {
+          side: raw.left + 22 < vw / 2 ? 'left' : 'right',
+          topRatio: clamp(raw.top, 12, vh - 56) / Math.max(1, vh - 44),
+        };
+      }
+      return { side: 'right', topRatio: 0.72 };
+    };
+
     const bubble = document.createElement('div');
     bubble.id = 'hmrf-bubble';
-    bubble.title = '简历自动填写：点击展开';
+    bubble.title = '简历自动填写：点击展开（可拖拽贴边）';
     bubble.textContent = '🐬';
     document.body.appendChild(bubble);
-    const bPos = LS.get('bubble', { left: window.innerWidth - 72, top: window.innerHeight - 72 });
-    const bp = clampPos(bPos.left, bPos.top, 48, 48);
-    bubble.style.left = bp.left + 'px'; bubble.style.top = bp.top + 'px';
-    makeDraggable(bubble, bubble, 'bubble');
-    // 窗口缩放/换显示器时，把跑出屏幕的圆标拉回可视区（否则小窗口看不到，全屏才现身）
-    window.addEventListener('resize', () => {
-      const b = clampPos(bubble.offsetLeft, bubble.offsetTop, 48, 48);
-      bubble.style.left = b.left + 'px'; bubble.style.top = b.top + 'px';
-      LS.set('bubble', b);
-      if (panelOpen) placePanel();
-    });
+
+    let bState = loadBubbleState();
+    const applyBubblePos = (state = bState) => {
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const w = bubble.offsetWidth || 44, h = bubble.offsetHeight || 44;
+      const top = Math.round(clamp(state.topRatio * Math.max(1, vh - h), 12, Math.max(12, vh - h - 12)));
+      const left = state.side === 'left' ? 0 : Math.max(0, vw - w);
+      bubble.dataset.side = state.side;
+      bubble.style.left = left + 'px';
+      bubble.style.top = top + 'px';
+    };
+    applyBubblePos();
+
+    // 悬浮球拖拽：松手自动磁吸到左/右边缘，移动超过 4px 不触发点击展开
+    let skipBubbleClick = false;
+    bubble.onmousedown = (e) => {
+      e.preventDefault();
+      const startX = e.clientX, startY = e.clientY;
+      const ox = startX - bubble.offsetLeft, oy = startY - bubble.offsetTop;
+      let moved = false;
+      const move = (ev) => {
+        if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) {
+          moved = true;
+          bubble.dataset.side = 'free';
+        }
+        if (!moved) return;
+        const p = clampPos(ev.clientX - ox, ev.clientY - oy, bubble.offsetWidth, bubble.offsetHeight);
+        bubble.style.left = p.left + 'px';
+        bubble.style.top = p.top + 'px';
+      };
+      const up = () => {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        if (!moved) return;
+        skipBubbleClick = true;
+        setTimeout(() => (skipBubbleClick = false), 0);
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const w = bubble.offsetWidth || 44, h = bubble.offsetHeight || 44;
+        const side = (bubble.offsetLeft + w / 2) < vw / 2 ? 'left' : 'right';
+        const topRatio = clamp(bubble.offsetTop, 12, Math.max(12, vh - h - 12)) / Math.max(1, vh - h);
+        bState = { side, topRatio };
+        LS.set('bubble', bState);
+        applyBubblePos(bState);
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    };
 
     const panel = document.createElement('div');
     panel.id = 'hmrf-panel';
     panel.innerHTML = `
-      <div id="hmrf-head"><span>📋 简历自动填写 v${VERSION}</span><span id="hmrf-close" style="cursor:pointer" title="收回圆标">✕</span></div>
+      <div id="hmrf-head">
+        <span>📋 简历自动填写 v${VERSION}</span>
+        <span class="hmrf-head-actions">
+          <span class="hmrf-head-btn" id="hmrf-dock-btn" title="吸附到侧边">📌 贴边</span>
+          <span class="hmrf-head-btn" id="hmrf-min" title="暂时收起（保留文本）">—</span>
+          <span class="hmrf-head-btn" id="hmrf-close" title="清空并关闭">✕</span>
+        </span>
+      </div>
       <div id="hmrf-body">
         <textarea id="hmrf-ta" placeholder="把阿姨的简历文本粘贴到这里，然后点「解析并填入」"></textarea>
         <div class="hmrf-row">
@@ -1468,22 +1520,43 @@
       </div>`;
     document.body.appendChild(panel);
 
-    // 面板：默认出现在圆标左上方，可拖，位置记忆
+    // 面板停靠定位：默认贴合悬浮球所在的左/右边缘，不挡中间表单；拖离边缘可自由移动，拖近边缘 28px 自动磁吸
     function placePanel() {
-      const p = LS.get('panel', null);
-      const w = panel.offsetWidth || 420, h = panel.offsetHeight || 400;
-      const def = clampPos(bp.left - w + 48, bp.top - h - 12, w, h);
-      const q = p ? clampPos(p.left, p.top, w, h) : def;
-      panel.style.left = q.left + 'px'; panel.style.top = q.top + 'px';
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const w = panel.offsetWidth || 400, h = panel.offsetHeight || 420;
+      const saved = LS.get('panel', null);
+      if (saved && saved.docked === false && typeof saved.left === 'number' && typeof saved.top === 'number') {
+        const q = clampPos(saved.left, saved.top, w, h);
+        panel.dataset.dock = 'free';
+        panel.style.left = q.left + 'px';
+        panel.style.top = q.top + 'px';
+        return;
+      }
+      const side = bState.side || 'right';
+      panel.dataset.dock = side;
+      const left = side === 'left' ? 0 : Math.max(0, vw - w);
+      // 纵向以圆标位置为参考居中对齐，再夹紧到可视区
+      const bubbleTop = bState.topRatio * Math.max(1, vh - 44);
+      const top = Math.round(clamp(bubbleTop - h / 2 + 22, 16, Math.max(16, vh - h - 16)));
+      panel.style.left = left + 'px';
+      panel.style.top = top + 'px';
     }
 
     let panelOpen = false;
     function togglePanel(force) {
       panelOpen = force !== undefined ? force : !panelOpen;
       panel.style.display = panelOpen ? 'flex' : 'none';
+      bubble.style.display = panelOpen ? 'none' : 'flex';
       if (panelOpen) placePanel();
+      else applyBubblePos();
     }
-    bubble.onclick = () => togglePanel();
+    bubble.onclick = () => { if (!skipBubbleClick) togglePanel(true); };
+
+    // 窗口缩放/换显示器时，自动保持圆标与面板贴边且不跑出可视区
+    window.addEventListener('resize', () => {
+      applyBubblePos();
+      if (panelOpen) placePanel();
+    });
 
     const logBox = panel.querySelector('#hmrf-log');
     const log = (msg) => { logBox.textContent += msg + '\n'; logBox.scrollTop = logBox.scrollHeight; };
@@ -1508,15 +1581,57 @@
       await fillAll(parsed, log);
     };
     panel.querySelector('#hmrf-clear').onclick = () => { panel.querySelector('#hmrf-ta').value = ''; logBox.textContent = ''; };
+    panel.querySelector('#hmrf-min').onclick = () => togglePanel(false);
+    panel.querySelector('#hmrf-dock-btn').onclick = () => {
+      LS.set('panel', { docked: true });
+      placePanel();
+    };
     // ✕ 是「用完这份简历」的显式结束：连原文带解析日志一起清掉，不留明文驻留页面
-    // （气泡点按只是暂时收起不清理，方便再打开继续操作）
     panel.querySelector('#hmrf-close').onclick = () => {
       panel.querySelector('#hmrf-ta').value = '';
       logBox.textContent = '';
       togglePanel(false);
     };
 
-    makeDraggable(panel, panel.querySelector('#hmrf-head'), 'panel');
+    // 面板标题栏拖拽：靠近左右边缘 28px 自动磁吸贴边，双击标题栏也可一键贴边
+    const head = panel.querySelector('#hmrf-head');
+    head.ondblclick = (e) => {
+      if (e.target.closest('.hmrf-head-btn')) return;
+      LS.set('panel', { docked: true });
+      placePanel();
+    };
+    head.onmousedown = (e) => {
+      if (e.target.closest('.hmrf-head-btn')) return;
+      e.preventDefault();
+      const ox = e.clientX - panel.offsetLeft, oy = e.clientY - panel.offsetTop;
+      panel.classList.add('dragging');
+      panel.dataset.dock = 'free';
+      const move = (ev) => {
+        const p = clampPos(ev.clientX - ox, ev.clientY - oy, panel.offsetWidth, panel.offsetHeight);
+        panel.style.left = p.left + 'px';
+        panel.style.top = p.top + 'px';
+      };
+      const up = () => {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        panel.classList.remove('dragging');
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const w = panel.offsetWidth || 400, h = panel.offsetHeight || 420;
+        const left = panel.offsetLeft, top = panel.offsetTop;
+        const snapEdge = 28;
+        if (left <= snapEdge || left + w >= vw - snapEdge) {
+          const side = left <= snapEdge ? 'left' : 'right';
+          bState = { side, topRatio: clamp(top + h / 2 - 22, 12, Math.max(12, vh - 56)) / Math.max(1, vh - 44) };
+          LS.set('bubble', bState);
+          LS.set('panel', { docked: true });
+          placePanel();
+        } else {
+          LS.set('panel', { docked: false, left, top });
+        }
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    };
   }
 
   /* ==================== 引导（SPA 路由兼容） ==================== */
