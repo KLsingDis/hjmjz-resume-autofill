@@ -430,6 +430,56 @@ eq('v0.6.6 标签尾巴简述归第一段', V066_TAIL.experiences.length, 2);
 eq('v0.6.6 标签尾巴简述是正文', V066_TAIL.experiences[0].body.includes('私人公司煮饭保洁四年'), true);
 eq('v0.6.6 量词尾巴后的第二段', V066_TAIL.experiences[1].period, '2019~2022');
 
+// ---------- v0.7.1：基于真实档案库语料的工作经验与个人介绍优化回归 ----------
+// 1) 无标签纯自我介绍兜底（含「出生/毕业」字样不被整行跳过）
+const rPureIntro = P.parseResume('做事认真负责、踏实，孩子从出生起就是我一手带大的，会做各类家常菜和煲汤。');
+eq('无标签纯自我介绍：不因含「出生」被丢弃', rPureIntro.selfEval.includes('孩子从出生起'), true);
+eq('无标签纯自我介绍：直接填入自我评价', P.buildSelfIntro(rPureIntro).includes('做事认真负责'), true);
+
+// 2) 高频新标签、标签尾巴不泄漏、多行折行、无冒号保留主语、行内粘连切分
+const rTags = P.parseResume(`姓名：陈十六
+技能特长和能力：吃苦耐劳，擅长粤菜
+我的优势
+本人性格温和开朗、为人随和不计较，喜欢宝宝。`);
+eq('标签尾巴不泄漏：「和能力:」不混进取值', rTags.other, '吃苦耐劳，擅长粤菜');
+eq('无冒号本人性格：保留主语不截断', rTags.selfEval.startsWith('本人性格温和开朗'), true);
+
+const rMultiLineSkill = P.parseResume(`技能特长：科学做卫生，大面积卫生分区域打扫，衣服
+的熨烫及洗涤，会收纳整理。
+拿手菜：红烧排骨，清蒸鱼`);
+eq('多行技能折行不截断', rMultiLineSkill.other.includes('的熨烫及洗涤'), true);
+eq('拿手菜入味觉字段', rMultiLineSkill.taste, '红烧排骨，清蒸鱼');
+
+const rInlineGlue = P.parseResume(`技能特长：会开车 会骑电动车饭菜口味: 广东菜 清淡口味
+自我评价：做事勤快，性格开朗`);
+eq('行内粘连字段切分：技能不含饭菜口味', /饭菜口味/.test(rInlineGlue.other), false);
+eq('行内粘连字段切分：饭菜口味正确提取', rInlineGlue.taste, '广东菜 清淡口味');
+eq('个人介绍合并策略：有自我评价时严格只填原文', P.buildSelfIntro(rInlineGlue), '做事勤快，性格开朗。');
+
+// 3) 从业概览句保留在自我介绍中，不拆成工作经历吞掉技能清单
+const rOverview = P.parseResume(`本人从2022年进入母婴护理行业工作到现在，在这4年时间里不断进修学习，获得了客户好评。
+产妇护理:产后心理辅导、恶露观察、无痛催乳。
+[特色菜]客家菜、粤菜`);
+eq('从业概览句：不误拆成工作经历', rOverview.experiences.length, 0);
+eq('从业概览句：保留在自我介绍中', rOverview.selfEval.includes('2022年进入母婴护理行业'), true);
+eq('方括号特色菜正确提取', rOverview.taste, '客家菜、粤菜');
+
+// 4) 「YYYY年M月至今」不吞「在」字；末尾不吞「个人特长」；倒序经历智能收口
+const rExpFix = P.parseResume(`工作经历（详细填写）：
+2021年1月至今在宝安照顾幼儿园小孩
+2026年六月至今钟点工，美食为主，清洁卫生，
+个人特长：性格温和，服从性好，善于煲广东汤`);
+eq('YYYY年M月至今：不吞正文开头的「在」字', rExpFix.experiences[0].body, '在宝安照顾幼儿园小孩');
+eq('经历末尾不吞并「个人特长」', /个人特长|性格温和/.test(rExpFix.experiences[1].body), false);
+eq('个人特长正确进入技能特长并兜底进自我评价', rExpFix.other, '性格温和，服从性好，善于煲广东汤');
+eq('个人特长兜底进自我评价', P.buildSelfIntro(rExpFix).includes('性格温和，服从性好，善于煲广东汤'), true);
+
+eq('时间段倒序收口：缺结束月时按相邻更晚经历前一个月收口', P.expRange(
+  { startYear: '2020', startMonth: '02' },
+  null,
+  { startYear: '2021', startMonth: '05' }
+), ['2020-02-01', '2021-04-30']);
+
 // ---------- 面板内置的 3 份示例简历（一键载入演示用）不得回归 ----------
 const srcText = fs.readFileSync(SCRIPT, 'utf8');
 const sIdx = srcText.indexOf('const SAMPLES = {');
