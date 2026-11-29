@@ -62,8 +62,9 @@ const msgArg = mi >= 0 ? rest[mi + 1] : '';
 const target = rest.find((x, i) => !(i === mi || i === mi + 1));
 const DRY = flags.includes('--dry-run');
 const NO_PUSH = flags.includes('--no-push');
+const PUBLISH_CUR = flags.includes('--publish-current');
 
-if (!target) fail('用法：node tools/release.mjs <patch|minor|major|x.y.z> [-m "提交说明"] [--dry-run] [--no-push]');
+if (!target && !PUBLISH_CUR) fail('用法：node tools/release.mjs <patch|minor|major|x.y.z> [-m "提交说明"] [--dry-run] [--no-push] | --publish-current');
 
 // ---------- 1. 工作区必须干净（否则发版提交里会混进别的改动） ----------
 const dirty = git(['status', '--porcelain']).split('\n').filter((l) => l && !l.startsWith('?? '));
@@ -77,9 +78,9 @@ if (!header || !panel) fail(`在 ${SCRIPT_FILE} 里找不到 @version 或 VERSIO
 if (header !== panel) fail(`版本号已经不一致：@version ${header} ≠ 面板 VERSION ${panel}，先手工修一致`);
 
 // ---------- 3. 算出新版本 ----------
-const next = ['patch', 'minor', 'major'].includes(target) ? bump(header, target) : target;
+const next = PUBLISH_CUR ? header : (['patch', 'minor', 'major'].includes(target) ? bump(header, target) : target);
 if (!/^\d+\.\d+\.\d+$/.test(next)) fail(`新版本号格式不对：${next}`);
-if (cmpVersion(next, header) <= 0) fail(`新版本（${next}）必须大于当前版本（${header}）`);
+if (!PUBLISH_CUR && cmpVersion(next, header) <= 0) fail(`新版本（${next}）必须大于当前版本（${header}）`);
 
 const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
 const message = /^v?\d+\.\d+\.\d+\s/.test(msgArg) ? msgArg : `v${next} ${msgArg || '发版'}`;
@@ -106,30 +107,35 @@ if (existsSync(path.join(ROOT, 'test/fixtures.json'))) {
 console.log('');
 
 // ---------- 5. 改版本号 ----------
-const touched = new Set();
-for (const rule of BUMP_RULES) {
-  const file = path.join(ROOT, rule.file);
-  const text = readFileSync(file, 'utf8');
-  const matches = text.match(new RegExp(rule.re.source, rule.re.flags.includes('g') ? 'g' : rule.re.flags + 'g'));
-  if (!matches || matches.length !== 1) {
-    fail(`${rule.file} 里的「${rule.what}」命中 ${matches ? matches.length : 0} 处，应该是 1 处，请检查文件格式`);
+if (!PUBLISH_CUR) {
+  const touched = new Set();
+  for (const rule of BUMP_RULES) {
+    const file = path.join(ROOT, rule.file);
+    const text = readFileSync(file, 'utf8');
+    const matches = text.match(new RegExp(rule.re.source, rule.re.flags.includes('g') ? 'g' : rule.re.flags + 'g'));
+    if (!matches || matches.length !== 1) {
+      fail(`${rule.file} 里的「${rule.what}」命中 ${matches ? matches.length : 0} 处，应该是 1 处，请检查文件格式`);
+    }
+    const updated = text.replace(rule.re, rule.to(next));
+    if (updated === text) fail(`${rule.file} 的「${rule.what}」替换后没变化，检查规则`);
+    if (!DRY) writeFileSync(file, updated);
+    touched.add(rule.file);
+    console.log(`${DRY ? '将改' : '已改'} ${rule.file} → ${rule.what}`);
   }
-  const updated = text.replace(rule.re, rule.to(next));
-  if (updated === text) fail(`${rule.file} 的「${rule.what}」替换后没变化，检查规则`);
-  if (!DRY) writeFileSync(file, updated);
-  touched.add(rule.file);
-  console.log(`${DRY ? '将改' : '已改'} ${rule.file} → ${rule.what}`);
-}
 
-if (DRY) {
-  console.log('\n（dry-run 结束：没有写文件、没有提交、没有推送）');
+  if (DRY) {
+    console.log('\n（dry-run 结束：没有写文件、没有提交、没有推送）');
+    process.exit(0);
+  }
+
+  // ---------- 6. 提交 + 推送 ----------
+  console.log('');
+  execFileSync('git', ['add', ...touched], { cwd: ROOT, stdio: 'inherit' });
+  execFileSync('git', ['commit', '-m', message], { cwd: ROOT, stdio: 'inherit' });
+} else if (DRY) {
+  console.log('\n（dry-run 结束：将对当前版本打 tag 并建 Release）');
   process.exit(0);
 }
-
-// ---------- 6. 提交 + 推送 ----------
-console.log('');
-execFileSync('git', ['add', ...touched], { cwd: ROOT, stdio: 'inherit' });
-execFileSync('git', ['commit', '-m', message], { cwd: ROOT, stdio: 'inherit' });
 const sha = git(['rev-parse', '--short', 'HEAD']);
 
 // ---------- 7. 打 tag + gitee 正式 Release ----------
@@ -184,14 +190,22 @@ async function createGiteeRelease() {
   else fail(`gitee Release 更新失败（HTTP ${r.status}）：${JSON.stringify(r.json)}`);
 }
 
+const pushEnv = { ...process.env, HMRF_RELEASING: '1' };
 if (NO_PUSH) {
   console.log(`\n✓ 已提交 ${sha}（--no-push，未推送/打tag/建Release）。手动： git push origin ${branch} && git tag -a ${TAG} -m … && git push origin ${TAG}`);
 } else {
-  console.log(`\n— 推送 origin/${branch} —`);
-  execFileSync('git', ['push', 'origin', branch], { cwd: ROOT, stdio: 'inherit' });
-  console.log(`\n— 打 tag ${TAG} 并推送 —`);
-  execFileSync('git', ['tag', '-a', TAG, '-m', notes], { cwd: ROOT, stdio: 'inherit' });
-  execFileSync('git', ['push', 'origin', TAG], { cwd: ROOT, stdio: 'inherit' });
+  if (!PUBLISH_CUR) {
+    console.log(`\n— 推送 origin/${branch} —`);
+    execFileSync('git', ['push', 'origin', branch], { cwd: ROOT, stdio: 'inherit', env: pushEnv });
+  }
+  const hasTag = !!git(['tag', '-l', TAG]);
+  if (!hasTag) {
+    console.log(`\n— 打 tag ${TAG} 并推送 —`);
+    execFileSync('git', ['tag', '-a', TAG, '-m', notes], { cwd: ROOT, stdio: 'inherit' });
+  } else {
+    console.log(`\n— tag ${TAG} 已存在，直接推送并同步 Release —`);
+  }
+  execFileSync('git', ['push', 'origin', TAG], { cwd: ROOT, stdio: 'inherit', env: pushEnv });
   if (existsSync(path.join(ROOT, '.gitee-token'))) {
     console.log('\n— 创建 gitee 正式 Release —');
     await createGiteeRelease();
